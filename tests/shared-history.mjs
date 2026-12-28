@@ -138,9 +138,14 @@ const t0 = Date.now();
 const page = await env.ctx.newPage(); await page.goto(SITES.wb.url, { waitUntil: "load" }); await sleep(SEND_MS);
 const title = await page.title();
 check("a request that never answers does not block the page", /Кружка/.test(title) && Date.now() - t0 < 9000, title);
-await page.close(); await sleep(7500);                                     // the 8 s timeout fires
+await page.close();
+await open("ym", "available"); // This observation queues behind the request that is still in flight.
+await sync({ sharedHistory: false });
+await sleep(5000); // The first request times out and releases the queue.
 const alive = await Promise.race([env.rpc("GET_STATUS"), sleep(4000).then(() => "timeout")]);
 check("after the 8 s timeout the extension still answers", alive && alive !== "timeout", alive);
+check("disabling sharing discards a submission queued behind an in-flight request",
+  posts().length === 1 && posts()[0].body.store === "wb", posts());
 const kept = await env.sw.evaluate(() => chrome.storage.local.get("spSent").then((x) => Object.keys(x.spSent ?? {})));
 check("a timed-out send is forgotten so it can be retried", kept.length === 0, kept);
 env.api.mode = "ok";
@@ -192,7 +197,10 @@ await popup2.close();
 await env.rpc("UNTRACK_PRODUCT", { id: "wb:1415895532" });
 const tabState = async (kind) => {
   const pg = await env.ctx.newPage(); await pg.setViewportSize({ width: 420, height: 600 });
-  if (kind === "store") await pg.addInitScript(() => { chrome.tabs.query = async () => [{ url: "https://www.wildberries.ru/catalog/1/detail.aspx" }]; });
+  await pg.addInitScript((kind) => {
+    chrome.tabs.getCurrent = async () => undefined;
+    if (kind === "store") chrome.tabs.query = async () => [{ url: "https://www.wildberries.ru/catalog/1/detail.aspx" }];
+  }, kind);
   await pg.goto(`chrome-extension://${env.extId}/popup.html`); await pg.waitForSelector(".empty"); await sleep(400);
   const out = { text: await pg.locator(".empty-text").innerText(), chips: await pg.locator(".empty .chip").allInnerTexts(), buttons: await pg.locator(".empty button").count() };
   if (kind === "other") await pg.screenshot({ path: "results/shots/20-empty-unsupported.png" });

@@ -4,11 +4,11 @@
   window.__optWbLoaded = true;
 
   const ROOT_ID = "wb-price-tracker-root";
-  const ID_RE = /\/catalog\/(\d{5,15})\/detail\.aspx/i;
-  const BLOCK_RE = /(captcha|капча|вы не робот|подозрительн)/i;
+  const ID_RE = /^\/catalog\/(\d{5,15})\/detail\.aspx\/?$/i;
+  const BLOCK_RE = /(captcha|капча|вы не робот|подозрительн|доступ ограничен|пройдите проверку)/i;
 
   const parseRub = (text) => {
-    const m = String(text ?? "").replace(/[  -​ ]/g, " ").match(/(\d{1,3}(?: \d{3})+|\d+)\s*₽/);
+    const m = String(text ?? "").replace(/[  -​ ]/g, " ").trim().match(/^(\d{1,3}(?: \d{3})+|\d+)\s*₽$/);
     if (!m) return null;
     const n = Number(m[1].replace(/ /g, ""));
     return Number.isFinite(n) && n > 1 && n < 1e8 ? n : null;
@@ -26,22 +26,37 @@
   }
 
   function readTitle(nm) {
-    const fromHeader = textOf('[class*="productHeader"] h2') || textOf('[class*="productHeader"]');
+    const fromHeader = textOf('[class*="productHeader"] h2') || textOf('[class*="productHeader"]') || textOf(".j-product-header h1");
     if (fromHeader.length > 1) return fromHeader;
     // "<name> <brand> <id> купить за … ₽ в интернет‑магазине Wildberries"
     const t = document.title.split(nm)[0].trim();
     return t.length > 1 ? t : "";
   }
 
-  function readPrices() {
-    // The page lists the WB Wallet price and the regular final price separately.
-    const final = parseRub(textOf('[class*="priceBlockFinalPrice"]'));
-    const wallet = parseRub(textOf('[class*="priceBlockWalletPrice"]'));
-    let price = final;
-    if (price === null) {
-      const m = document.title.match(/купить за\s*([\d\s  ]+)₽/i);
-      price = m ? parseRub(`${m[1]} ₽`) : null;
-    }
+  function readPrices(nm = productId()) {
+    // Look only in the product section that owns the heading, never inside a product tile.
+    const header = document.querySelector('[class*="productHeader"], .j-product-header');
+    const root = header?.closest('[class*="productPageContent"]') ?? header?.closest(".j-product-header");
+    // Split layouts may put the buy box outside the header. Require explicit article ownership there.
+    const scope = root?.closest("main") ?? root;
+    const canonical = document.querySelector('link[rel="canonical"]')?.href;
+    if (!root || (canonical && productId(canonical) !== nm)) return { price: null };
+    const getPrice = (kind) => {
+      const amounts = new Set();
+      for (const el of scope.querySelectorAll(`[class*="${kind}"]`)) {
+        const owner = el.closest("[data-nm-id], [data-product-id]");
+        const id = owner?.dataset.nmId ?? owner?.dataset.productId;
+        if ((!root.contains(el) && id !== nm) || (id && id !== nm) ||
+            el.closest('a, del, s, strike, article, [aria-hidden="true"], [class*="recommend" i], [class*="installment" i], [aria-busy="true"], [hidden], [class*="product-card"]')) continue;
+        const style = getComputedStyle(el);
+        if (!el.getClientRects().length || style.visibility === "hidden" || style.textDecorationLine.includes("line-through")) continue;
+        const price = parseRub(el.textContent);
+        if (price !== null) amounts.add(price);
+      }
+      return amounts.size === 1 ? [...amounts][0] : null;
+    };
+    const price = getPrice("priceBlockFinalPrice");
+    const wallet = getPrice("priceBlockWalletPrice");
     return { price, wallet: wallet !== null && price !== null && wallet < price ? wallet : undefined };
   }
 
@@ -51,9 +66,18 @@
     return img.startsWith("//") ? `https:${img}` : img.startsWith("https://") ? img : undefined;
   }
 
+  function soldOut(nm) {
+    return [...document.querySelectorAll('[class*="soldOutProduct"]')].some((el) => {
+      const owner = el.closest("[data-nm-id], [data-product-id]");
+      return (owner?.dataset.nmId ?? owner?.dataset.productId ?? nm) === nm &&
+        el.closest('.j-product-header, [class*="productPageContent"]') && el.getClientRects().length &&
+        !el.closest('a, article, [hidden], [aria-hidden="true"], [class*="product-card"], [class*="recommend" i]');
+    });
+  }
+
   function snapshot() {
     const nm = productId();
-    if (!nm) return null;
+    if (!nm || blocked()) return null;
     const title = readTitle(nm);
     const { price, wallet } = readPrices();
     if (!title || price === null) return null;
@@ -65,12 +89,14 @@
       imageUrl: readImage(),
       price: { value: price, source: "wb-dom", confidence: 0.9 },
       walletPrice: wallet,
-      availability: document.querySelector('[class*="soldOutProduct"]') ? "unavailable" : "available",
+      availability: soldOut(nm) ? "unavailable" : "available",
     };
   }
 
   function blocked() {
-    return !productId() ? false : !textOf('[class*="productHeader"]') && BLOCK_RE.test(`${document.title} ${(document.body?.innerText ?? "").slice(0, 600)}`);
+    if (textOf('[class*="productHeader"], .j-product-header h1')) return false;
+    return !!document.querySelector('script[src*="/__wbaas/challenges/antibot/"]') ||
+      BLOCK_RE.test(`${document.title} ${(document.body?.innerText ?? "").slice(0, 600)}`);
   }
 
   const SOLD_RE = /^(?:нет\s+в\s+наличии|товар\s+закончился|распродан|нет\s+в\s+продаже)\.?$/i;
@@ -92,10 +118,12 @@
   // block; removed = a "nothing found" h1 and no product header.
   function unavailableSignal() {
     const nm = productId();
-    if (!nm) return null;
+    if (!nm || blocked()) return null;
+    const canonical = document.querySelector('link[rel="canonical"]')?.href;
+    if (canonical && productId(canonical) !== nm) return null;
     const ozonProductId = `wb:${nm}`;
     const header = document.querySelector('[class*="productHeader"], .j-product-header');
-    if (readPrices().price === null && (document.querySelector('[class*="soldOutProduct"]') || leafMatch(header, SOLD_RE))) {
+    if (readPrices().price === null && (soldOut(nm) || leafMatch(header, SOLD_RE))) {
       return { unavailable: true, reason: "out_of_stock", ozonProductId };
     }
     const h1 = Array.from(document.querySelectorAll("h1")).map((x) => x.textContent ?? "").join(" ");
@@ -198,6 +226,11 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
     if (!msg || typeof msg !== "object" || msg.type !== "GET_WB_SNAPSHOT") return;
+    // Give the store's own transient browser check time to finish without reloading it.
+    if (blocked() && /проверяем браузер/i.test(document.body?.innerText ?? "") && performance.now() < 10000) {
+      respond(null);
+      return;
+    }
     respond(snapshot() ?? unavailableSignal() ?? (blocked() ? { blocked: true } : null));
   });
 })();

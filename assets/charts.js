@@ -35,10 +35,16 @@ export function renderChart(host, spec) {
     const gutter = px(host, "--chart-gutter", 52), padT = px(host, "--chart-pad-top", 12), padB = px(host, "--chart-pad-bottom", 24), padL = px(host, "--chart-pad-left", 8);
     const W = Math.max(160, host.clientWidth || 360), H = Math.max(120, spec.height ?? (host.clientHeight || px(host, "--chart-h", 192)));
     lastW = W; lastH = H;
-    const all = spec.series.flatMap((s) => s.pts);
-    if (!all.length) return;
-    const minT = Math.min(...all.map((p) => p.t)), maxT = Math.max(...all.map((p) => p.t));
-    let lo = Math.min(...all.map((p) => p.v)), hi = Math.max(...all.map((p) => p.v));
+    let minT = Infinity, maxT = -Infinity, lo = Infinity, hi = -Infinity;
+    for (const series of spec.series) {
+      for (const point of series.pts) {
+        minT = Math.min(minT, point.t);
+        maxT = Math.max(maxT, point.t);
+        lo = Math.min(lo, point.v);
+        hi = Math.max(hi, point.v);
+      }
+    }
+    if (minT === Infinity) return;
     if (spec.ref) { lo = Math.min(lo, spec.ref.v); hi = Math.max(hi, spec.ref.v); }
     if (spec.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
     // a flat line still gets a sensible axis

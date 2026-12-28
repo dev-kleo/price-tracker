@@ -8,7 +8,7 @@
   // Everything that depends on AliExpress markup lives here, so it is the only place to fix when the site changes.
   // Checked on live aliexpress.ru product pages (Oct 2026).
   const SEL = {
-    price: "[data-unformatted-price]",                       // attribute holds the displayed price as plain digits, e.g. "133735"
+    price: '[data-testid="HazeProductPrice"], [class*="HazeProductPrice__wrap"]',                       // attribute holds the displayed price as plain digits, e.g. "133735"
     priceText: '[class*="SnowPrice__mainM"]',                // visible main price ("133 735 ₽"); fallback when the attribute is missing
     title: "h1",
     skuProp: 'div[class*="SkuPropertyItem__skuProp"]',       // one block per variant property
@@ -20,7 +20,9 @@
   const SKU_GRACE_MS = 3000;                                                                    // the page writes sku_id into the URL a moment after load
 
   const asNumber = (v) => {
-    const n = typeof v === "string" ? Number(v.replace(/\s/g, "").replace(",", ".")) : v;
+    const text = String(v ?? "").trim().replace(/\s+/g, " ");
+    if (!/^(?:\d+|\d{1,3}(?: \d{3})+)(?:[,.]\d{1,2})?$/.test(text)) return null;
+    const n = Number(text.replace(/ /g, "").replace(",", "."));
     return typeof n === "number" && Number.isFinite(n) && n > 1 && n < 1e8 ? Math.round(n) : null;
   };
 
@@ -66,8 +68,24 @@
     if (!loc || !variantReady(loc)) return null;
     // The public displayed price: what a logged-out visitor sees as the product price. The "price with coupon" next to it and
     // account-specific amounts (coupons, "price for you") are deliberately NOT recorded.
-    const priceEl = document.querySelector(SEL.price);
-    const price = asNumber(priceEl?.getAttribute("data-unformatted-price")) ?? asNumber((document.querySelector(SEL.priceText)?.textContent ?? "").replace(/[^\d ,. ]/g, ""));
+    const canonical = parseLocation(document.querySelector('link[rel="canonical"]')?.href ??
+      document.querySelector('meta[property="og:url"]')?.content ?? "");
+    if (canonical && (canonical.item !== loc.item || canonical.sku && canonical.sku !== loc.sku)) return null;
+    const activeSku = document.querySelector('[data-sku][class*="optionActive"]')?.dataset.sku;
+    if (activeSku && activeSku !== loc.sku) return null;
+    const amounts = new Set();
+    for (const el of document.querySelectorAll(SEL.price)) {
+      if (el.closest('a, article, [hidden], [aria-busy="true"]')) continue;
+      const sku = el.closest('[data-sku-id]')?.dataset.skuId;
+      if (sku && sku !== loc.sku) continue;
+      const attribute = asNumber(el.getAttribute("data-unformatted-price"));
+      const visible = el.querySelector(SEL.priceText)?.textContent?.trim().match(/^(.+?)\s*₽$/)?.[1];
+      const displayed = asNumber(visible);
+      if (attribute !== null && displayed !== null && attribute !== displayed) return null;
+      const amount = attribute ?? displayed;
+      if (amount !== null) amounts.add(amount);
+    }
+    const price = amounts.size === 1 ? [...amounts][0] : null;
     const title = (document.querySelector(SEL.title)?.textContent ?? "").trim();
     if (price === null || title.length < 2) return null;
     const img = document.querySelector('meta[property="og:image"]')?.content;

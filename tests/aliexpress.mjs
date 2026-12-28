@@ -65,6 +65,10 @@ try {
   console.log("EXTRACTED single-variant page:", JSON.stringify({ ...snap, imageUrl: "..." }));
   check("coupon price (120 132) is ignored, displayed price 133 735 is recorded", snap.price.value === 133735, snap.price);
   await page.close();
+  page = await open(URL_(SKU["1M"]), "b02-foreign-price");
+  snap = await snapshotOf();
+  check("a recommendation's numeric price attribute cannot win over the primary price", snap.price.value === 182, snap.price);
+  await page.close();
 
   // ---- 5. refresh by the background checker ----
   let r = await refresh(ID("1M"), "variant");

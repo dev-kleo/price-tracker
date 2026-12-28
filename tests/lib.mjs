@@ -49,7 +49,7 @@ export function extensionWithAliExpress() {
   return dir;
 }
 
-export async function launch({ headless = true, grantAe = false, reuse = null } = {}) {
+export async function launch({ headless = true, grantAe = false, reuse = null, visibleScrollbars = false, screenInfo = null, nativeViewport = false } = {}) {
   const extDir = reuse?.extDir ?? (grantAe ? extensionWithAliExpress() : EXT);
   const userDataDir = reuse?.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "pt-e2e-"));
   // which saved page each marketplace currently serves ("abort" = connection dropped, "http500" = empty server error)
@@ -79,24 +79,43 @@ export async function launch({ headless = true, grantAe = false, reuse = null } 
     });
   };
   const serving = { ozon: "available", wb: "available", ym: "available", ae: "variant" };
+  const requests = [];
+  const imageFixtures = new Map();
+  const imageRequests = [];
   const hostToSite = { "www.ozon.ru": "ozon", "ozon.ru": "ozon", "www.wildberries.ru": "wb", "wildberries.ru": "wb", "market.yandex.ru": "ym", "aliexpress.ru": "ae", "www.aliexpress.ru": "ae" };
-  const server = https.createServer(certificate(), (req, res) => {
+  const server = https.createServer(certificate(), async (req, res) => {
     const host = String(req.headers.host).replace(/:\d+$/, "");
     if (host === "functions.yandexcloud.net") return apiHandler(req, res);
     const site = hostToSite[host];
+    if (site && req.headers["sec-fetch-dest"] === "image") {
+      imageRequests.push({ site, url: req.url });
+      if (imageFixtures.has(req.url)) {
+        res.writeHead(200, { "content-type": "image/png" });
+        return res.end(imageFixtures.get(req.url));
+      }
+    }
     if (!site || /\.(png|jpe?g|gif|webp|svg|ico|css|js|json|woff2?)(\?|$)/i.test(req.url)) { res.writeHead(204); return res.end(); }
-    const which = serving[site];
+    const request = { site, url: req.url, document: req.headers["sec-fetch-dest"] === "document" };
+    requests.push(request);
+    const which = typeof serving[site] === "function" ? await serving[site](request) : serving[site];
     if (which === "abort") return req.socket.destroy();
     if (which === "http500") { res.writeHead(500, { "content-type": "text/html" }); return res.end("<html><body>Internal Server Error</body></html>"); }
+    if (which === "http404") { res.writeHead(404, { "content-type": "text/html" }); return res.end("<html><body>Not Found</body></html>"); }
+    if (which === "http429") { res.writeHead(429, { "retry-after": "120" }); return res.end(); }
+    if (which === "captcha-redirect" && req.url !== "/showcaptcha") {
+      res.writeHead(302, { location: "/showcaptcha" }); return res.end();
+    }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(fs.readFileSync(path.join(FIXTURES, site, `${which}.html`)));
+    res.end(fs.readFileSync(path.join(FIXTURES, site, `${which === "captcha-redirect" ? "captcha" : which}.html`)));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
   const rules = [...Object.keys(hostToSite), "functions.yandexcloud.net"].map((h) => `MAP ${h} 127.0.0.1:${port}`).join(",");
   const ctx = await chromium.launchPersistentContext(userDataDir, {
-    executablePath: CHROMIUM, headless, viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1, ignoreHTTPSErrors: true,
-    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--no-first-run", "--no-default-browser-check", `--host-resolver-rules=${rules}`, "--ignore-certificate-errors", "--no-proxy-server"], // no system proxy: it would bypass the host mapping
+    executablePath: CHROMIUM, headless, ignoreHTTPSErrors: true,
+    ...(nativeViewport ? { viewport: null } : { viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1 }),
+    ignoreDefaultArgs: visibleScrollbars ? ["--hide-scrollbars"] : undefined,
+    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--no-first-run", "--no-default-browser-check", `--host-resolver-rules=${rules}`, "--ignore-certificate-errors", "--no-proxy-server", ...(screenInfo ? [`--screen-info=${screenInfo}`] : [])], // no system proxy: it would bypass the host mapping
   });
   let sw = ctx.serviceWorkers().find((w) => w.url().endsWith("/assets/background.js"));
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { predicate: (w) => w.url().endsWith("/assets/background.js"), timeout: 20000 });
@@ -115,7 +134,8 @@ export async function launch({ headless = true, grantAe = false, reuse = null } 
     throw new Error(`content script for ${site} never answered`);
   };
   const close = async ({ keep = false } = {}) => { try { await ctx.close(); } finally { server.close(); if (!keep) { fs.rmSync(userDataDir, { recursive: true, force: true }); if (grantAe || reuse) fs.rmSync(extDir, { recursive: true, force: true }); } } };
-  return { api, userDataDir, extDir, ctx, sw, extId, rpc, rpcPage, serving, snapshotOf, close, setSync: (o) => sw.evaluate((x) => chrome.storage.sync.set(x), o) };
+  return { api, userDataDir, extDir, ctx, sw, extId, rpc, rpcPage, serving, requests, imageFixtures, imageRequests,
+    snapshotOf, close, setSync: (o) => sw.evaluate((x) => chrome.storage.sync.set(x), o) };
 }
 
 // tiny assertion collector

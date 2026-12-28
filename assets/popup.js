@@ -1,4 +1,9 @@
+import { folderTree, MAX_FOLDER_DEPTH, MAX_FOLDER_NAME } from "./folder-tree.js";
 import { STR } from "./i18n.js";
+import { FAILED_RETRY_KEY } from "./failed-retry.js";
+import { isTrackingError as isErrored, isUnavailable } from "./product-status.js";
+import { MARKETPLACE_LABELS, marketplaceOf, marketplaceFromUrl } from "./marketplace-ui.js";
+import { byRecentUpdate, DEFAULT_FOLDER_SORT, FOLDER_SORT_MODES, hasMixedPriceGroups, sortFolderProducts, validFolderSort } from "./product-sort.js";
 import { setLang, money, pct, dateShort, dateLong, dateTime, minutesAgo, highlight } from "./format.js";
 import { Spring, drag, project, rubber, clamp, pressFeedback, elastic, countUp, openSheet, openPopover, toast, reduced } from "./motion.js";
 import { renderChart } from "./charts.js";
@@ -7,26 +12,28 @@ import { h, icon, roundButton, segmented, switchRow, numberRow, group, sectionTi
 
 /* =============================================================== constants */
 const DAY = 864e5;
-const IN_TAB = new URLSearchParams(location.search).has("tab");
-const SIZE_LIMITS = { minW: 340, maxW: 800, minH: 400, maxH: 600 }; // Chrome caps popups at 800x600
+const IN_TAB = new URLSearchParams(location.search).has("tab") || Boolean(await chrome.tabs.getCurrent().catch(() => undefined));
+const SIZE_LIMITS = { w: [340, 800], h: [400, 600] }; // Chrome may grant less than its 800 × 600 maximum.
 const DEFAULT_SIZE = { w: 420, h: 600 };
-const DEFAULTS = { checkIntervalMinutes: 60, notificationsEnabled: true, dropPercent: 0, notifyLow: true, notifyStock: true, globalPause: false, useFetch: true, alertLowDays: 0, alertBelowHighPct: 0, digestMode: false, showRegularPrice: true, theme: "auto" };
+const DEFAULTS = { checkIntervalMinutes: 60, notificationsEnabled: true, dropPercent: 0, notifyLow: true, notifyStock: true, globalPause: false, useFetch: false, alertLowDays: 0, alertBelowHighPct: 0, digestMode: false, showRegularPrice: true, showSavingsPanel: true, theme: "auto" };
 const STORE_URL = "https://chromewebstore.google.com/detail/dodppojnnlcmbjeenenmpalmiikkmfkh";
 const GROUP_CAP_THRESHOLD = 10, GROUP_DEFAULT_SELECTED = 8; // groups bigger than 10 open with the first 8 lines selected
 const PARALLAX = 28; // % the covered screen slides while a new one pushes in
+const NO_SWIPE = 'a, button, input, textarea, select, label, summary, [contenteditable], [tabindex]:not([tabindex="-1"]), .chart-host, .sheet, .popover, [data-nodrag]';
 const COLORS = Array.from({ length: 10 }, (_, i) => `var(--chart-${i + 1})`);
 
 /* ==================================================================== state */
 const state = {
   lang: "ru", theme: "auto", tab: "products", loaded: false,
-  products: [], insights: null, folders: [], health: {}, settings: { ...DEFAULTS },
+  products: [], insights: null, savingsSummary: null, folders: [], health: {}, settings: { ...DEFAULTS },
   q: "", seg: "all", sort: "recent", store: "all", status: "any", refreshingAll: false,
+  failedRetry: null, retryStarting: false, retryStartError: false,
   share: { firstRunAt: 0, dismissed: false, hiddenUntil: 0 },
   rate: { done: false }, ae: false, shared: undefined, tabKind: "unknown",
 };
 const t = () => STR[state.lang];
 const send = (type, payload = {}) => chrome.runtime.sendMessage({ type, ...payload }).then((res) => {
-  if (res && typeof res === "object" && typeof res.error === "string") throw new Error(res.error);
+  if (res && typeof res === "object" && typeof res.error === "string") throw Object.assign(new Error(res.error), { code: res.errorCode });
   return res;
 });
 const debounce = (fn, ms) => { let id = 0; return (...a) => { clearTimeout(id); id = setTimeout(() => fn(...a), ms); }; };
@@ -42,23 +49,25 @@ try { applyTheme(localStorage.getItem("pt-theme") ?? "auto"); } catch { /* first
 
 /* ============================================================ product facts */
 const insightOf = (p) => state.insights?.byId?.[p.id];
-const isUnavailable = (p) => p.status === "unavailable"; // a missing status means active (data from older versions)
-const isErrored = (p) => p.trackingStatus === "error" && !isUnavailable(p);
 const isPaused = (p) => p.trackingStatus === "paused";
 const isTargetReached = (p) => p.targetPrice !== undefined && p.currentPrice <= p.targetPrice && !isUnavailable(p);
-const storeOf = (p) => (p.store === "wb" ? "wb" : p.store === "ym" ? "ym" : p.store === "ae" ? "ae" : "ozon");
-const storeName = (p) => ({ ozon: t().storeOzon, wb: t().storeWb, ym: t().storeYm, ae: t().storeAe })[storeOf(p)];
+const marketplaceName = (store) => ({ ozon: t().storeOzon, wb: t().storeWb, ym: t().storeYm, ae: t().storeAe })[store] ?? t().storeUnknown;
+const storeName = (p) => marketplaceName(marketplaceOf(p));
 const kindOf = (p) => (p.historyPriceKind === "ozon_card" ? "ozon_card" : "unknown");
 const lastSeenAt = (p) => p.lastSuccessfulCheckAt ?? p.updatedAt ?? Date.now();
 const imageOf = (p) => (typeof p.imageUrl === "string" && p.imageUrl.startsWith("https://") ? p.imageUrl : null);
+function checkErrorText(code, fallback) {
+  const { renderTabHint, checkTemporary, checkBlocked, checkPermission } = t();
+  return ({ rendering_required: renderTabHint, temporary_check_failure: checkTemporary, price_not_found: checkTemporary,
+    blocked: checkBlocked, marketplace_permission: checkPermission })[code] ?? fallback;
+}
 
 /** "Lowest in 60 days": true only when the history covers 60 days and today's price is the lowest of them and was higher before. */
-function isLow60(p, hist) {
-  if (isUnavailable(p) || !hist?.length) return false;
-  const kind = kindOf(p), mine = hist.filter((x) => (x.priceKind ?? "unknown") === kind);
-  if (!mine.length || Math.min(...mine.map((x) => x.timestamp)) > Date.now() - 60 * DAY) return false;
-  const win = mine.filter((x) => x.timestamp >= Date.now() - 60 * DAY).map((x) => x.price).concat(p.currentPrice);
-  return p.currentPrice <= Math.min(...win) && Math.max(...win) > p.currentPrice;
+function isLow60(p, mine) {
+  const start = Date.now() - 60 * DAY;
+  if (isUnavailable(p) || !mine.length || mine[0].timestamp > start || !Number.isFinite(p.currentPrice)) return false;
+  return mine.every((point) => point.timestamp < start || point.price >= p.currentPrice) &&
+    mine.some((point) => point.timestamp >= start && point.price > p.currentPrice);
 }
 
 /** Approximate time until the next automatic re-check of a failed product (the check runs on the alarm schedule). */
@@ -70,14 +79,42 @@ function retryText(p) {
 }
 
 /* ============================================================== data access */
+let folderSortRevision = 0;
+const folderSortChanges = new Map();
+function foldersWithSortChanges(folders, since) {
+  return folders.map((folder) => {
+    const change = folderSortChanges.get(folder.id);
+    return change?.revision > since ? { ...folder, sortMode: change.mode } : folder;
+  });
+}
 async function loadProducts() {
+  const sortRevision = folderSortRevision;
   const [products, insights, folders, health] = await Promise.all([
     send("GET_PRODUCTS").catch(() => []), send("GET_INSIGHTS").catch(() => null), send("GET_FOLDERS").catch(() => []),
     chrome.storage.local.get("health").then((r) => r.health ?? {}).catch(() => ({})),
   ]);
-  Object.assign(state, { products: products ?? [], insights, folders: folders ?? [], health, loaded: true });
+  Object.assign(state, { products: products ?? [], insights, savingsSummary: insights?.summary,
+    folders: foldersWithSortChanges(folders ?? [], sortRevision), health, loaded: true });
 }
-async function reload() { await loadProducts(); renderRoot(); for (const s of [...stack]) if (s.refresh) s.render(); }
+function renderDataViews() { renderRoot(); for (const screen of stack) if (screen.refresh) screen.render(); }
+async function reload() { await loadProducts(); renderDataViews(); }
+async function refreshFolderViews() {
+  const sortRevision = folderSortRevision;
+  const [products, folders] = await Promise.all([send("GET_PRODUCTS"), send("GET_FOLDERS")]);
+  Object.assign(state, { products, folders: foldersWithSortChanges(folders, sortRevision) });
+  renderDataViews();
+}
+const folderViewsChanged = debounce(() => {
+  if (state.loaded) refreshFolderViews().catch(() => {});
+}, 100);
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === "FOLDERS_CHANGED") folderViewsChanged();
+  if (message?.type === "FOLDER_SORT_CHANGED" && validFolderSort(message.mode)) applyFolderSort(message.folderId, message.mode);
+  if (message?.type === "FOLDER_PRODUCT_CHECKED") {
+    checkedFolderProducts.set(message.id, message.folderId);
+    if (stack.some((screen) => screen.kind === "folder" && screen.folderId === message.folderId)) refreshCheckedFolderProducts();
+  }
+});
 async function saveSettings(patch) { Object.assign(state.settings, patch); await chrome.storage.sync.set(patch); }
 
 /* ================================================================= the shell */
@@ -86,6 +123,7 @@ const stage = h("div", { class: "stage" });
 const layer = h("div", { class: "layer" });
 const tabbar = h("nav", { class: "tabbar", role: "tablist", "aria-label": "Разделы" });
 const stack = []; // pushed screens (logical stack; elements may still be animating out)
+let leavingScreen;
 
 function makeScreen(kind) {
   const el = h("section", { class: `screen ${kind}` });
@@ -94,7 +132,7 @@ function makeScreen(kind) {
   scroll.append(content);
   const dim = h("div", { class: "dim" });
   el.append(scroll, dim);
-  elastic(scroll, content);
+  if (!IN_TAB) elastic(scroll, content);
   return { el, scroll, content, dim, kind };
 }
 const rootScreen = makeScreen("root");
@@ -107,12 +145,36 @@ function place(s, p) {
   below.dim.style.opacity = String(1 - pb);
   if (s.first) tabbar.style.transform = pb >= 1 ? "" : `translate3d(0, ${((1 - pb) * 120).toFixed(2)}%, 0)`;
 }
-function release(s) { s.el.remove(); s.below.el.style.transform = ""; s.below.dim.style.opacity = "0"; if (s.first && !stack.length) tabbar.style.transform = ""; }
+function release(s) {
+  s.stopDrag?.();
+  s.sp.cancel();
+  s.el.remove();
+  s.below.el.style.transform = "";
+  s.below.dim.style.opacity = "0";
+  if (s.first && !stack.length) tabbar.style.transform = "";
+  if (leavingScreen === s) leavingScreen = undefined;
+}
+
+function canSwipeBack(s, event) {
+  if (s !== stack.at(-1) || document.fullscreenElement || event.target.closest(NO_SWIPE)) return false;
+  const { clientX: x, clientY: y } = event;
+  const scrollbarWidth = s.scroll.offsetWidth - s.scroll.clientWidth;
+  if (scrollbarWidth > 0 && x >= s.scroll.getBoundingClientRect().right - scrollbarWidth) return false;
+  if (event.pointerType !== "mouse") return true;
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  // Leave native text selection available on the popup's labels and descriptions.
+  const range = document.caretRangeFromPoint(x, y);
+  if (!(range?.startContainer instanceof Text) || !range.startContainer.data.trim()) return true;
+  range.selectNodeContents(range.startContainer);
+  return ![...range.getClientRects()].some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
+}
 
 /** Push a screen: it slides in along the path it leaves on, and an interrupted slide continues from where it is. */
 function push(spec) {
+  if (leavingScreen) release(leavingScreen);
   const s = Object.assign(makeScreen(spec.kind), spec);
   s.below = stack.at(-1) ?? rootScreen; s.first = stack.length === 0;
+  if (s.below.sp?.running || s.below.sp?.x) s.below.sp.set(0);
   s.navbar = h("nav", { class: "navbar" },
     h("button", { class: "back", type: "button", "aria-label": t().ariaBack, onclick: () => pop() }, icon("back"), h("span", { class: "back-text" }, spec.backLabel ?? t().back)));
   s.el.prepend(s.navbar);
@@ -120,78 +182,120 @@ function push(spec) {
   s.render();
   stage.append(s.el); stack.push(s);
   s.sp = new Spring(1, { onUpdate: (p) => place(s, p) });
-  if (reduced()) { s.el.classList.add("fade-in"); s.sp.set(0); place(s, 0); } else { s.sp.set(1); requestAnimationFrame(() => s.sp.to(0)); }
+  if (reduced()) {
+    s.el.classList.add("fade-in");
+    s.sp.set(0);
+  } else {
+    s.sp.set(1);
+    requestAnimationFrame(() => { if (stack.at(-1) === s) s.sp.to(0); });
+  }
+  if (IN_TAB) return s;
   // swipe right to go back: 1:1 with the pointer from where the screen is now (so a grab mid-slide does not jump), rubber band on the other side
   let base = 0;
-  drag(s.el, {
+  s.stopDrag = drag(s.el, {
     axis: "x",
-    canStart: (e) => s === stack.at(-1) && !e.target.closest(".chart-host, input, textarea, select, .sheet, .popover, [data-nodrag]"),
+    directionRatio: 1.5,
+    canStart: (event) => canSwipeBack(s, event),
     onStart: () => { base = s.sp.x; s.sp.cancel(); },
-    onMove: (d) => { const w = s.el.offsetWidth || 1, pos = base + d / w; s.sp.set(pos >= 0 ? pos : -rubber(-pos * w, 48) / w); place(s, s.sp.x); },
-    onEnd: ({ d, v }) => {
-      const w = s.el.offsetWidth || 1, pos = (base + d / w) * w, commit = project(pos, v) > w * 0.5 || (v > 500 && d > 24);
-      if (commit) { stack.splice(stack.indexOf(s), 1); s.sp.onRest = () => release(s); }
-      s.sp.to(commit ? 1 : 0, { velocity: v / w, damping: Math.abs(v) > 600 ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--spring-flick-damping")) || 0.78 : undefined });
+    onMove: (d) => {
+      if (s !== stack.at(-1)) return;
+      const w = s.el.offsetWidth || 1, pos = base + d / w;
+      s.sp.set(pos >= 0 ? pos : -rubber(-pos * w, 48) / w);
+    },
+    onEnd: ({ d, v, cancelled }) => {
+      if (s !== stack.at(-1)) return;
+      const w = s.el.offsetWidth || 1;
+      const commit = !cancelled && (project(base * w + d, v) > w * 0.5 || (v > 500 && d > 24));
+      const motion = {
+        velocity: cancelled ? 0 : v / w,
+        damping: Math.abs(v) > 600 ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--spring-flick-damping")) || 0.78 : undefined,
+      };
+      if (commit) pop(motion);
+      else s.sp.to(0, motion);
     },
   });
   return s;
 }
-function pop() {
+function pop(motion) {
+  if (leavingScreen) release(leavingScreen);
   const s = stack.pop();
   if (!s) return;
+  s.stopDrag?.();
+  leavingScreen = s;
   s.sp.onRest = () => release(s);
   if (reduced()) { release(s); return; }
-  s.sp.to(1);
+  s.sp.to(1, motion);
 }
-function popToRoot() { while (stack.length) release(stack.pop()); tabbar.style.transform = ""; }
+function popToRoot() {
+  if (leavingScreen) release(leavingScreen);
+  while (stack.length) release(stack.pop());
+  tabbar.style.transform = "";
+}
 
 /* ============================================================ common pieces */
-function thumbOf(p, { error = false } = {}) {
-  if (error) return h("span", { class: "thumb warn", "aria-hidden": "true" }, icon("alert"));
+function thumbOf(p, store, { error = false, storeInCaption = false } = {}) {
+  const badgeLabel = store ? marketplaceName(store) : null;
+  const fallback = () => h("span", { class: "thumb-letter", "aria-hidden": "true" }, (productTitle(p)?.[0] ?? "?").toUpperCase());
   const url = imageOf(p);
-  return h("span", { class: "thumb", "aria-hidden": "true" }, url ? h("img", { src: url, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }) : h("span", { class: "thumb-letter" }, (p.title?.[0] ?? "?").toUpperCase()));
+  const artwork = error ? icon("alert") : url ? h("img", { src: url, alt: "", loading: "lazy", referrerPolicy: "no-referrer",
+    onerror: (event) => event.currentTarget.replaceWith(fallback()) }) : fallback();
+  const identity = badgeLabel && !storeInCaption ? { role: "img", "aria-label": badgeLabel } : { "aria-hidden": "true" };
+  return h("span", { class: `thumb product-thumb${error ? " warn" : ""}`, title: badgeLabel,
+    onmousedown: (event) => { if (event.button === 1) event.preventDefault(); },
+    onauxclick: (event) => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (store) void send("OPEN_PRODUCT_SHORTCUT", { id: p.id }).catch(() => {});
+    }, ...identity }, artwork,
+    store ? h("span", { class: `marketplace-badge ${store}`, "aria-hidden": "true" }, MARKETPLACE_LABELS[store]) : null);
 }
 
-function productRow(p) {
+const productTitle = (p) => typeof p.title === "string" ? p.title.trim() : "";
+function productRow(p, showQuote = false) {
   const gone = isUnavailable(p), err = isErrored(p), ins = insightOf(p);
-  const caption = gone ? t().capGone(dateShort(p.unavailableSince ?? lastSeenAt(p)))
-    : err ? `${t().capError} · ${t().retryIn(retryText(p))}`
-    : `${storeName(p)} · ${isPaused(p) ? t().capPaused : isTargetReached(p) ? t().capTarget : ins?.low60 ? t().capLow60 : t().capTracked}`;
+  const store = marketplaceOf(p);
+  const quote = showQuote && (kindOf(p) === "ozon_card" ? t().card : p.priceBadge === "pay" ? t().payLabel : null);
+  const errorCaption = p.lastErrorCode === "rendering_required" ? t().renderTabNeeded
+    : `${t().capError} · ${t().retryIn(retryText(p))}`;
+  const status = gone ? t().capGone(dateShort(p.unavailableSince ?? lastSeenAt(p))) : err ? errorCaption
+    : isPaused(p) ? t().capPaused : isTargetReached(p) ? t().capTarget : ins?.low60 ? t().capLow60 : t().capTracked;
+  const lead = quote || (!gone && !err ? marketplaceName(store) : null);
+  const caption = lead ? `${lead} · ${status}` : status;
   const chg = !gone && !err && ins && Math.abs(ins.chg30 ?? 0) >= 0.001 ? ins.chg30 : null;
   return h("button", { class: `row product${gone ? " gone" : ""}${err ? " err" : ""}`, type: "button", dataset: { id: p.id }, onclick: () => openDetail(p.id) },
-    thumbOf(p, { error: err }),
-    h("span", { class: "row-main" }, h("span", { class: "row-title" }, p.title), h("span", { class: "row-cap" }, caption)),
+    thumbOf(p, store, { error: err, storeInCaption: !gone && !err }),
+    h("span", { class: "row-main" }, h("span", { class: "row-title" }, productTitle(p) || t().untitledProduct), h("span", { class: "row-cap" }, caption)),
     h("span", { class: "row-end" },
-      h("span", { class: `row-price num${gone ? " stale" : ""}` }, money(p.currentPrice)),
+      h("span", { class: `row-price num${gone ? " stale" : ""}` }, Number.isFinite(p.currentPrice) && p.currentPrice > 0 ? money(p.currentPrice, p.currency ?? "RUB") : "—"),
       chg !== null ? h("span", { class: `chg num ${chg < 0 ? "drop" : "rise"}` }, pct(chg)) : null));
 }
 
-function renderProductList(host, list, { empty } = {}) {
+function renderProductList(host, list, { empty, showQuote = false } = {}) {
   host.replaceChildren();
   if (!state.loaded) { host.append(skeletonRows()); return; }
   if (!list.length) { host.append(empty ?? emptyState(t().emptyNothing, t().emptyReset, resetFilters)); return; }
-  host.append(group(...list.map(productRow)));
+  host.append(group(...list.map((product) => productRow(product, showQuote))));
 }
 
 /* ==================================================== filtering and sorting */
 const SEG = { all: () => true, dropped: (p) => (insightOf(p)?.drop30 ?? 0) > 0, gone: isUnavailable, errors: isErrored };
 const SORTS = {
-  recent: (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
+  recent: byRecentUpdate,
   drop: (a, b) => (insightOf(a)?.chg30 ?? 0) - (insightOf(b)?.chg30 ?? 0),
   low: (a, b) => a.currentPrice - b.currentPrice,
   target: (a, b) => Number(isTargetReached(b)) - Number(isTargetReached(a)),
-  name: (a, b) => a.title.localeCompare(b.title, state.lang),
+  name: (a, b) => productTitle(a).localeCompare(productTitle(b), state.lang),
 };
-const inScope = (p, scope) => (scope === "all" ? true : scope === "none" ? !p.folderId : p.folderId === scope);
-function visibleProducts(scope = "all") {
+function visibleProducts() {
   const q = state.q.trim().toLowerCase();
-  return state.products.filter((p) => inScope(p, scope) && SEG[state.seg](p)
-    && (!q || p.title.toLowerCase().includes(q) || String(p.id).includes(q))
-    && (state.store === "all" || storeOf(p) === state.store)
+  return state.products.filter((p) => SEG[state.seg](p)
+    && (!q || productTitle(p).toLowerCase().includes(q) || String(p.id).includes(q))
+    && (state.store === "all" || marketplaceOf(p) === state.store)
     && (state.status === "any" || (state.status === "paused" ? isPaused(p) : isTargetReached(p)))).sort(SORTS[state.sort]);
 }
 function resetFilters() { Object.assign(state, { q: "", seg: "all", store: "all", status: "any", sort: "recent" }); renderRoot({ keepScroll: false }); }
-const counts = (scope = "all") => Object.fromEntries(Object.keys(SEG).map((k) => [k, state.products.filter((p) => inScope(p, scope) && SEG[k](p)).length]));
+const counts = () => Object.fromEntries(Object.keys(SEG).map((k) => [k, state.products.filter((p) => SEG[k](p)).length]));
 
 /* ================================================================ root tabs */
 const TABS = [["products", "tag", () => t().tabProducts], ["folders", "folder", () => t().tabFolders], ["alerts", "bell", () => t().tabAlerts]];
@@ -221,24 +325,34 @@ function productsTab() {
     items: [["all", t().segAll], ["dropped", t().segDropped], ["gone", t().segGone], ["errors", t().segErrors]].map(([id, text]) => ({ id, text, count: sc[id] })),
   });
   const listHost = h("div", { class: "list-host" });
-  productsUi = { listHost, seg };
+  const retryButton = h("button", { class: "pill tint small retry-failed-button", type: "button", onclick: retryFailedProducts });
+  const retryStatus = h("p", { class: "caption retry-failed-status", role: "status", "aria-atomic": "true" });
+  const retryPanel = h("div", { class: "retry-failed" }, retryButton, retryStatus);
+  const savings = savingsCard();
+  const savingsAnchor = document.createComment("savings panel");
+  productsUi = { listHost, seg, retryButton, retryStatus, retryPanel, savings, savingsAnchor };
   const search = h("input", { class: "search-input", type: "search", placeholder: t().searchPh, value: state.q, "aria-label": t().searchPh, autocomplete: "off" });
   const clear = roundButton("close", t().clearSearch, () => { state.q = ""; search.value = ""; clear.hidden = true; renderList(); search.focus(); }, "small");
   clear.hidden = !state.q;
-  search.addEventListener("input", debounce(() => { state.q = search.value; clear.hidden = !state.q; renderList(); }, 120));
+  const updateMatches = debounce(renderList, 120);
+  search.addEventListener("input", () => {
+    state.q = search.value;
+    clear.hidden = !state.q;
+    updateMatches();
+  });
   const nodes = [
     h("div", { class: "topbar" }, h("span", { class: "status-line", role: "status" }, status), topActions()),
     h("h1", { class: "title" }, t().appTitle),
-    ...banners(), savingsCard(), sharedCard(), rateCard(),
+    ...banners(), savings, savingsAnchor, sharedCard(), rateCard(),
     h("div", { class: "searchrow" }, h("label", { class: "field" }, icon("search", "icon field-icon"), search, clear), roundButton("filter", t().filtersBtn, openFilterSheet)),
-    seg.el, listHost, rateVisible() ? null : shareLine(),
+    seg.el, retryPanel, listHost, rateVisible() ? null : shareLine(),
   ];
   renderList();
   return nodes;
 }
 function renderList() {
   if (!productsUi) return;
-  const list = visibleProducts("all");
+  const list = visibleProducts();
   let empty = null;
   if (state.loaded && !state.products.length) empty = emptyOnboarding();
   else if (state.loaded && !list.length && !state.q && state.store === "all" && state.status === "any") {
@@ -246,7 +360,76 @@ function renderList() {
     if (msg) empty = emptyState(msg, t().showAllProducts, () => { state.seg = "all"; renderRoot(); });
   }
   renderProductList(productsUi.listHost, list, { empty });
-  productsUi.seg.setCounts(counts()); productsUi.seg.setValue(state.seg);
+  const sc = counts();
+  productsUi.seg.setCounts(sc); productsUi.seg.setValue(state.seg);
+  renderFailedRetry(sc.errors);
+}
+
+const retryResults = ["checked", "errors", "rendering", "skipped", "limited", "interrupted"];
+const retryProcessed = (batch) => retryResults.reduce((sum, result) => sum + (batch?.[result] ?? 0), 0);
+
+function renderFailedRetry(eligible = state.products.filter(isErrored).length) {
+  if (!productsUi || state.tab !== "products") return;
+  const { retryPanel, retryButton, retryStatus } = productsUi;
+  const batch = state.failedRetry;
+  retryPanel.hidden = state.seg !== "errors" || !(eligible || batch?.total || state.retryStartError);
+  retryButton.hidden = !eligible && !batch?.running;
+  retryButton.setAttribute("aria-disabled", String(state.retryStarting || !!batch?.running));
+  const copy = t().failedRetry;
+  retryButton.textContent = copy.button(batch?.running ? batch.total : eligible);
+  const message = state.retryStartError ? copy.startError : batch?.running
+    ? copy.progress(retryProcessed(batch), batch.total)
+    : batch?.total ? [
+      copy.checked(batch.checked), copy.errors(batch.errors),
+      ...retryResults.slice(2).filter((key) => batch[key]).map((key) => copy[key](batch[key])),
+    ].join(" · ") : "";
+  if (retryStatus.textContent !== message) retryStatus.textContent = message;
+  retryStatus.hidden = !message;
+}
+
+async function retryFailedProducts() {
+  if (state.retryStarting || state.failedRetry?.running) return;
+  state.retryStarting = true;
+  state.retryStartError = false;
+  renderFailedRetry();
+  try {
+    const result = await send("RETRY_FAILED_PRODUCTS");
+    if (!result.started) refreshRetryRows();
+  } catch {
+    state.retryStartError = true;
+  } finally {
+    state.retryStarting = false;
+    renderFailedRetry();
+  }
+}
+
+const refreshRetryRows = debounce(async () => {
+  const batch = state.failedRetry;
+  if (batch?.running) {
+    const products = await send("GET_PRODUCTS").catch(() => null);
+    if (!products || batch !== state.failedRetry) return;
+    state.products = products;
+  } else {
+    await loadProducts();
+  }
+  if (state.tab === "products") renderList();
+}, 180);
+
+async function loadFailedRetry() {
+  let observed = false;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes[FAILED_RETRY_KEY]) return;
+    observed = true;
+    const previous = state.failedRetry;
+    state.failedRetry = changes[FAILED_RETRY_KEY].newValue;
+    state.retryStartError = false;
+    renderFailedRetry();
+    if (retryProcessed(previous) !== retryProcessed(state.failedRetry) || previous?.running !== state.failedRetry?.running) {
+      refreshRetryRows();
+    }
+  });
+  const saved = await chrome.storage.local.get(FAILED_RETRY_KEY).catch(() => ({}));
+  if (!observed) state.failedRetry = saved[FAILED_RETRY_KEY];
 }
 
 function banners() {
@@ -254,18 +437,71 @@ function banners() {
   if (state.settings.globalPause) out.push(h("div", { class: "notice" }, t().globalPaused));
   const names = { ozon: t().storeOzon, wb: t().storeWb, ym: t().storeYm, ae: t().storeAe };
   for (const [k, name] of Object.entries(names)) {
-    if ((state.health[k]?.fails ?? 0) >= 3 && state.products.some((p) => storeOf(p) === k)) out.push(h("div", { class: "notice warn", role: "status" }, t().health(name, state.health[k].fails, state.health[k].lastError)));
+    const health = state.health[k];
+    if (health?.fails >= 3 && state.products.some((p) => marketplaceOf(p) === k)) {
+      out.push(h("div", { class: "notice warn", role: "status" }, t().health(name, health.fails, checkErrorText(health.lastErrorCode, health.lastError))));
+    }
   }
   return out;
 }
 
 function savingsCard() {
-  const sm = state.insights?.summary, total = sm?.drop30Total ?? 0;
+  if (!state.settings.showSavingsPanel) return null;
+  const sm = state.savingsSummary, total = sm?.drop30Total ?? 0;
   if (!(total > 0)) return null;
   const big = h("div", { class: "saved-total num" });
   countUp(big, total, money, "savings");
   return h("section", { class: "card saved" }, h("div", { class: "caption" }, t().savedTitle), big, h("span", { class: "pill drop" }, t().cheaper(sm.drop30Count ?? 0)));
 }
+
+function updateSavingsCard() {
+  const view = productsUi;
+  if (!view?.savingsAnchor.isConnected) return;
+  view.savings?.remove();
+  view.savings = savingsCard();
+  if (view.savings) view.savingsAnchor.before(view.savings);
+}
+
+let savingsRevision = 0;
+let savingsStorageObserved = false;
+async function refreshSavingsWhenShown(revision) {
+  // An automatic check may have finished while this interface kept the panel hidden.
+  const previousInsights = state.insights;
+  const summary = await send("GET_INSIGHTS").then((result) => result?.summary).catch(() => null);
+  if (!summary || revision !== savingsRevision || state.insights !== previousInsights) return;
+  const previous = state.savingsSummary;
+  state.savingsSummary = summary;
+  if (summary.drop30Total !== previous?.drop30Total || summary.drop30Count !== previous?.drop30Count) updateSavingsCard();
+}
+
+function applySavingsVisibility(value) {
+  const visible = value !== false;
+  if (state.settings.showSavingsPanel === visible) return;
+  state.settings.showSavingsPanel = visible;
+  const revision = ++savingsRevision;
+  for (const input of document.querySelectorAll(".savings-setting input")) input.checked = visible;
+  updateSavingsCard();
+  if (visible && state.loaded) void refreshSavingsWhenShown(revision);
+}
+
+async function setSavingsVisibility(visible) {
+  const previous = state.settings.showSavingsPanel;
+  if (previous === visible) return;
+  applySavingsVisibility(visible);
+  const revision = savingsRevision;
+  try { await saveSettings({ showSavingsPanel: visible }); }
+  catch {
+    const stored = await chrome.storage.sync.get({ showSavingsPanel: previous }).catch(() => ({ showSavingsPanel: previous }));
+    if (revision === savingsRevision) applySavingsVisibility(stored.showSavingsPanel);
+    toast(layer, t().savingsSettingFailed);
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "sync" || !changes.showSavingsPanel) return;
+  savingsStorageObserved = true;
+  applySavingsVisibility(changes.showSavingsPanel.newValue);
+});
 
 function openMore(trigger) {
   openPopover(layer, trigger, (pop, close) => {
@@ -291,84 +527,337 @@ function openFilterSheet() {
     };
     body.append(
       ...radios(t().sortTitle, [["recent", t().sort.recent], ["drop", t().sort.drop], ["low", t().sort.low], ["target", t().sort.target], ["name", t().sort.name]], "sort"),
-      ...radios(t().storeTitle, [["all", t().segAll], ["ozon", t().storeOzon], ["wb", t().storeWb], ["ym", t().storeYm], ...(state.ae || state.products.some((p) => storeOf(p) === "ae") ? [["ae", t().storeAe]] : [])], "store"),
+      ...radios(t().storeTitle, [["all", t().segAll], ["ozon", t().storeOzon], ["wb", t().storeWb], ["ym", t().storeYm], ...(state.ae || state.products.some((p) => marketplaceOf(p) === "ae") ? [["ae", t().storeAe]] : [])], "store"),
       ...radios(t().statusTitle, [["any", t().stAll], ["paused", t().stPaused], ["target", t().stTarget]], "status"));
   } });
 }
 
 /* -------------------------------------------------------------- folders tab */
+const expandedFolders = new Set();
+const folderProducts = (id) => state.products.filter((p) => (p.folderId ?? null) === id);
+const folderPath = (tree, id) => tree.path(id).map((folder) => folder.name).join(" / ");
+function folderRow(name, count, onclick, ic = "folder") {
+  return h("button", { class: "row folder-row", type: "button", onclick },
+    h("span", { class: "thumb tile", "aria-hidden": "true" }, icon(ic)),
+    h("span", { class: "row-main" }, h("span", { class: "row-title" }, name),
+      h("span", { class: "row-cap" }, t().countProducts(count))), icon("chevron", "icon chevron"));
+}
 function foldersTab() {
-  const nones = state.products.filter((p) => !p.folderId).length;
-  const folderRow = (name, n, onclick, ic = "folder") => h("button", { class: "row", type: "button", onclick },
-    h("span", { class: "thumb tile", "aria-hidden": "true" }, icon(ic)), h("span", { class: "row-main" }, h("span", { class: "row-title" }, name), h("span", { class: "row-cap" }, t().countProducts(n))), icon("chevron", "icon chevron"));
-  const rows = [folderRow(t().allProducts, state.products.length, () => switchTab("products"), "tag"),
-    ...state.folders.map((f) => folderRow(f.name, state.products.filter((p) => p.folderId === f.id).length, () => openFolder(f.id))),
-    folderRow(t().folderNone, nones, () => openFolder("none"))];
+  const tree = folderTree(state.folders);
+  const host = h("div", { class: "folder-tree" });
+  const counts = new Map();
+  for (const { folderId } of state.products) counts.set(folderId, (counts.get(folderId) ?? 0) + 1);
+  function renderTree() {
+    const rows = [];
+    function append(parentId, depth) {
+      for (const folder of tree.children(parentId)) {
+        const children = tree.children(folder.id);
+        const expanded = expandedFolders.has(folder.id);
+        const toggle = children.length ? h("button", {
+          class: "folder-toggle", type: "button", "aria-expanded": String(expanded),
+          "aria-label": t().folderUi.toggle(folder.name, expanded),
+          onclick: () => {
+            if (expanded) expandedFolders.delete(folder.id); else expandedFolders.add(folder.id);
+            renderTree();
+            [...host.children].find((item) => item.dataset.folderNode === folder.id)?.querySelector(".folder-toggle")?.focus({ preventScroll: true });
+          },
+        }, icon("chevron")) : h("span", { class: "folder-toggle-space", "aria-hidden": "true" });
+        const row = h("div", { class: "folder-node", dataset: { folderNode: folder.id } }, toggle,
+          folderRow(folder.name, counts.get(folder.id) ?? 0, () => openFolder(folder.id)));
+        row.style.setProperty("--folder-depth", depth);
+        rows.push(row);
+        if (expanded) append(folder.id, depth + 1);
+      }
+    }
+    append(null, 0);
+    host.replaceChildren(...rows);
+  }
+  renderTree();
   return [
     h("div", { class: "topbar" }, h("span", { class: "status-line" }), topActions()),
     h("h1", { class: "title" }, t().foldersTitle),
-    h("div", { class: "pills-row" }, h("button", { class: "pill tint", type: "button", onclick: () => openFolderSheet(null) }, t().newFolderBtn)),
-    group(...rows),
+    h("div", { class: "pills-row" }, h("button", { class: "pill tint", type: "button", onclick: () => openFolderSheet() }, t().newFolderBtn)),
+    group(folderRow(t().allProducts, state.products.length, () => switchTab("products"), "tag"),
+      host, folderRow(t().folderNone, folderProducts(null).length, () => openFolder(null))),
     state.folders.length ? null : h("p", { class: "hint-text" }, t().noFolders),
   ];
 }
 
 function folderError(e) {
-  const m = String(e?.message ?? e);
-  if (m.includes("name is required")) return t().errNameRequired;
-  if (m.includes("too long")) return t().errNameLong;
-  if (m.includes("already exists")) return t().errNameDup;
-  if (m.includes("Too many")) return t().errTooMany;
-  return m;
+  const errors = t().folderUi;
+  return ({
+    folder_missing: errors.missing, folder_depth: errors.depth(MAX_FOLDER_DEPTH), folder_cycle: errors.cycle,
+    folder_changed: errors.changed, folder_name_required: t().errNameRequired, folder_name_long: t().errNameLong,
+    folder_duplicate: errors.duplicate, folder_limit: t().errTooMany,
+  })[e.code] ?? e.message;
 }
-/** Sheet with a single text field: creates a folder (id === null) or renames one. */
-function openFolderSheet(id) {
-  const cur = state.folders.find((f) => f.id === id);
-  openSheet(layer, { title: t().folderSheetTitle, build: (body, close) => {
-    const input = h("input", { class: "text-input", type: "text", maxLength: 40, value: cur?.name ?? "", placeholder: t().folderName, "aria-label": t().folderName });
-    const msg = h("p", { class: "form-msg", role: "alert" });
-    const save = async () => {
-      try {
-        if (id) await send("RENAME_FOLDER", { id, name: input.value }); else await send("CREATE_FOLDER", { name: input.value });
-        close(); await reload();
-      } catch (e) { msg.textContent = folderError(e); input.focus(); }
-    };
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
-    body.append(h("div", { class: "form" }, input, msg, h("button", { class: "pill primary", type: "button", onclick: save }, t().save)));
+
+function folderPicker(tree, selected, rootLabel, label, allowed = () => true) {
+  return h("select", { class: "select folder-select", "aria-label": label },
+    h("option", { value: "", selected: selected === null }, rootLabel),
+    state.folders.filter(allowed).map((f) =>
+      h("option", { value: f.id, selected: f.id === selected }, folderPath(tree, f.id))));
+}
+function folderForm(body, close, field, submit) {
+  const message = h("p", { class: "form-msg", role: "alert" });
+  const submitButton = h("button", { class: "pill primary", type: "submit" }, t().save);
+  body.append(h("form", { class: "form", onsubmit: async (event) => {
+    event.preventDefault();
+    if (submitButton.disabled) return;
+    submitButton.disabled = true;
+    try {
+      await submit(field.value);
+      close();
+      await refreshFolderViews();
+    } catch (error) {
+      message.textContent = folderError(error);
+      field.focus();
+    } finally { submitButton.disabled = false; }
+  } }, field, message, submitButton));
+}
+function openFolderSheet({ id, parentId = null } = {}) {
+  const folder = state.folders.find((item) => item.id === id);
+  const title = id ? t().folderUi.rename : parentId === null ? t().newFolderBtn : t().folderUi.newChild;
+  openSheet(layer, { title, build: (body, close) => {
+    const input = h("input", { class: "text-input", type: "text", maxLength: MAX_FOLDER_NAME,
+      value: folder?.name ?? "", placeholder: t().folderName, "aria-label": t().folderName });
+    folderForm(body, close, input, (name) => {
+      if (id) return send("RENAME_FOLDER", { id, name });
+      return send("CREATE_FOLDER", { name, parentId }).then(() => { if (parentId !== null) expandedFolders.add(parentId); });
+    });
+  } });
+}
+function openFolderMove(folder) {
+  const tree = folderTree(state.folders);
+  const height = tree.height(folder.id);
+  openSheet(layer, { title: t().folderUi.move, build: (body, close) => {
+    const target = folderPicker(tree, folder.parentId, t().folderUi.root, t().folderUi.parent, (item) => {
+      const path = tree.path(item.id);
+      return path.length + height <= MAX_FOLDER_DEPTH && !path.some((ancestor) => ancestor.id === folder.id);
+    });
+    folderForm(body, close, target, (id) => send("MOVE_FOLDER", { id: folder.id, parentId: id || null })
+      .then(() => { if (id) for (const item of tree.path(id)) expandedFolders.add(item.id); }));
   } });
 }
 
+function folderBreadcrumb(tree, folder) {
+  const path = tree.path(folder.id);
+  const root = h("button", { class: "folder-crumb", type: "button", onclick: popToRoot }, t().tabFolders);
+  const parts = path.map((item) => [
+    h("span", { "aria-hidden": "true" }, "/"),
+    item.id === folder.id ? h("span", { "aria-current": "page" }, item.name)
+      : h("button", { class: "folder-crumb", type: "button", onclick: () => {
+        if (stack.at(-2)?.kind === "folder" && stack.at(-2).folderId === item.id) pop();
+        else { popToRoot(); openFolder(item.id); }
+      } }, item.name),
+  ]);
+  return h("nav", { class: "folder-breadcrumb caption", "aria-label": t().folderUi.path }, root, parts);
+}
+
+const folderSortOf = (id) => state.folders.find((folder) => folder.id === id)?.sortMode ?? DEFAULT_FOLDER_SORT;
+
+function reorderRows(container, rows) {
+  let next = container.firstElementChild;
+  for (const row of rows) {
+    if (row !== next) container.insertBefore(row, next);
+    next = row.nextElementSibling;
+  }
+  while (next) {
+    const obsolete = next;
+    next = next.nextElementSibling;
+    obsolete.remove();
+  }
+}
+
+function renderFolderRows(screen) {
+  if (!screen.listHost) return;
+  screen.rowsDeferred = Boolean(screen.listGroup && (screen.listHost.contains(document.activeElement) || screen.listHost.querySelector(":active")));
+  if (screen.rowsDeferred) return;
+  const { listHost, dirtyProducts } = screen;
+  const mode = screen.pendingSort?.mode ?? folderSortOf(screen.folderId);
+  const list = sortFolderProducts(folderProducts(screen.folderId), mode, state.lang, insightOf);
+  const top = screen.scroll.scrollTop;
+  screen.countLabel.textContent = t().countProducts(list.length);
+  screen.sortNote.hidden = !hasMixedPriceGroups(list, mode);
+  if (screen.sortControl) {
+    if (screen.sortControl.value !== mode) screen.sortControl.value = mode;
+    screen.sortControl.disabled = list.length < 2;
+  }
+  if (!screen.listGroup || !list.length) {
+    renderProductList(listHost, list, { showQuote: screen.folderId !== null,
+      empty: emptyState(t().emptyFolder, t().showAllProducts, () => { popToRoot(); switchTab("products"); }) });
+    screen.listGroup = list.length ? listHost.firstElementChild : null;
+  } else {
+    const existing = new Map(Array.from(screen.listGroup.children, (row) => [row.dataset.id, row]));
+    const rows = list.map((product) => {
+      const previous = existing.get(product.id);
+      if (previous && !dirtyProducts.has(product.id)) return previous;
+      const row = productRow(product, screen.folderId !== null);
+      previous?.replaceWith(row);
+      return row;
+    });
+    reorderRows(screen.listGroup, rows);
+  }
+  dirtyProducts.clear();
+  screen.scroll.scrollTop = top;
+}
+
+function applyFolderSort(id, mode) {
+  folderSortChanges.set(id, { mode, revision: ++folderSortRevision });
+  state.folders = state.folders.map((folder) => folder.id === id ? { ...folder, sortMode: mode } : folder);
+  for (const screen of stack) {
+    if (screen.folderId !== id) continue;
+    if (screen.kind === "folder") renderFolderRows(screen);
+    else if (screen.kind === "groupchart") screen.sortChoices?.();
+  }
+}
+
+async function changeFolderSort(screen, mode) {
+  const id = screen.folderId;
+  const previous = folderSortChanges.get(id);
+  const pending = { mode };
+  screen.pendingSort = pending;
+  renderFolderRows(screen);
+  try {
+    await send("SET_FOLDER_SORT", { id, mode });
+    if (screen.pendingSort === pending && folderSortChanges.get(id) === previous) applyFolderSort(id, mode);
+  } catch {
+    if (screen.pendingSort === pending) toast(layer, t().folderSortFailed);
+  } finally {
+    if (screen.pendingSort === pending) {
+      screen.pendingSort = null;
+      if (screen.el.isConnected) renderFolderRows(screen);
+    }
+  }
+}
+
+const checkedFolderProducts = new Map();
+let readingFolderChecks = false;
+const refreshCheckedFolderProducts = debounce(async () => {
+  if (readingFolderChecks || !checkedFolderProducts.size) return;
+  const before = state.products;
+  const openFolders = new Set(stack.filter((screen) => screen.kind === "folder").map((screen) => screen.folderId));
+  const openProductIds = new Set(before.filter((product) => openFolders.has(product.folderId)).map((product) => product.id));
+  const pending = [...checkedFolderProducts].filter(([id, folderId]) => openFolders.has(folderId) || openProductIds.has(id));
+  if (!pending.length) return;
+  const ids = pending.map(([id]) => id);
+  for (const id of ids) checkedFolderProducts.delete(id);
+  readingFolderChecks = true;
+  try {
+    const { products, insights } = await send("GET_FOLDER_PRODUCT_UPDATES", { ids });
+    if (before !== state.products) {
+      for (const [id, folderId] of pending) {
+        if (!checkedFolderProducts.has(id)) checkedFolderProducts.set(id, folderId);
+      }
+      return;
+    }
+    const records = new Map(products.map((p) => [p.id, p]));
+    const changedFolders = new Map();
+    const currentInsights = (state.insights ??= { byId: {} }).byId;
+    state.products = before.map((product) => {
+      const updated = records.get(product.id);
+      if (!updated || updated.folderId !== product.folderId) return product;
+      if (Object.hasOwn(insights, product.id)) currentInsights[product.id] = insights[product.id];
+      else delete currentInsights[product.id];
+      if (!changedFolders.has(product.folderId)) changedFolders.set(product.folderId, []);
+      changedFolders.get(product.folderId).push(product.id);
+      return updated;
+    });
+    for (const screen of stack) {
+      const changed = changedFolders.get(screen.folderId);
+      if (screen.kind !== "folder" || !changed) continue;
+      for (const id of changed) screen.dirtyProducts.add(id);
+      renderFolderRows(screen);
+    }
+  } catch { /* The next check or normal data reload refreshes the folder again. */ }
+  finally {
+    readingFolderChecks = false;
+    if (checkedFolderProducts.size) refreshCheckedFolderProducts();
+  }
+}, 120);
+
 function openFolder(scope) {
   push({
-    kind: "folder", refresh: true, backLabel: t().tabFolders,
-    build: () => {
-      const f = state.folders.find((x) => x.id === scope);
-      if (scope !== "none" && !f) { setTimeout(pop); return []; }
-      const list = state.products.filter((p) => inScope(p, scope)).sort(SORTS.recent);
-      const host = h("div", { class: "list-host" });
-      renderProductList(host, list, { empty: emptyState(t().emptyFolder, t().showAllProducts, () => { popToRoot(); switchTab("products"); }) });
+    kind: "folder", folderId: scope, refresh: true, backLabel: t().tabFolders,
+    build: (screen) => {
+      const tree = folderTree(state.folders);
+      const folder = tree.byId.get(scope);
+      if (scope !== null && !folder) return [emptyState(t().folderUi.missing, t().tabFolders, popToRoot)];
+      screen.countLabel = h("p", { class: "caption" });
+      screen.sortNote = h("p", { class: "caption folder-sort-note", hidden: true }, t().folderSortGrouping);
+      screen.sortControl = folder ? h("select", { class: "select folder-sort", "aria-label": t().sortTitle,
+        onchange: (event) => changeFolderSort(screen, event.currentTarget.value) },
+      FOLDER_SORT_MODES.map((mode) => h("option", { value: mode }, t().folderSort[mode]))) : null;
+      screen.listHost = h("div", { class: "list-host" });
+      screen.listGroup = null;
+      screen.dirtyProducts = new Set();
+      const afterInteraction = () => requestAnimationFrame(() => {
+        if (screen.rowsDeferred && screen.el.isConnected) renderFolderRows(screen);
+      });
+      screen.listHost.addEventListener("focusout", afterInteraction);
+      screen.listHost.addEventListener("pointerup", afterInteraction);
+      screen.listHost.addEventListener("pointercancel", afterInteraction);
+      renderFolderRows(screen);
+      const children = tree.children(scope);
       return [
-        h("h1", { class: "title" }, f?.name ?? t().folderNone),
-        h("p", { class: "caption" }, t().countProducts(list.length)),
-        f ? h("div", { class: "pills-row" },
-          h("button", { class: "pill primary", type: "button", onclick: () => openGroup(f.id, f.name) }, t().groupBtn),
-          h("button", { class: "pill tint", type: "button", onclick: () => openFolderSheet(f.id) }, t().renameBtn),
-          h("button", { class: "pill tint danger", type: "button", onclick: () => deleteFolder(f) }, t().deleteFolderBtn)) : null,
-        host,
+        folder ? folderBreadcrumb(tree, folder) : null,
+        h("h1", { class: "title" }, folder?.name ?? t().folderNone),
+        folder ? h("div", { class: "pills-row" },
+          h("button", { class: "pill primary small", type: "button", onclick: () => openGroup(folder.id, folder.name) }, t().groupBtn),
+          h("button", { class: "pill tint small", type: "button", disabled: tree.path(scope).length >= MAX_FOLDER_DEPTH,
+            onclick: () => openFolderSheet({ parentId: scope }) }, t().folderUi.newChild),
+          roundButton("more", t().folderUi.actions, (event) => openFolderActions(event.currentTarget, folder))) : null,
+        folder && children.length ? group(...children.map((child) =>
+          folderRow(child.name, folderProducts(child.id).length, () => openFolder(child.id)))) : null,
+        h("div", { class: "folder-product-head" }, screen.countLabel, screen.sortControl),
+        screen.sortNote,
+        screen.listHost,
       ];
     },
   });
+  if (checkedFolderProducts.size) refreshCheckedFolderProducts();
 }
 
-/** Delete a folder immediately; "Отменить" recreates it with the same id and puts its products back. */
-async function deleteFolder(f) {
-  const members = state.products.filter((p) => p.folderId === f.id).map((p) => p.id);
-  await send("DELETE_FOLDER", { id: f.id });
-  await reload(); pop();
-  toast(layer, t().folderDeletedToast(f.name), { label: t().undo, run: async () => {
-    await send("IMPORT_DATA", { data: { products: [], history: [], folders: [{ id: f.id, name: f.name, createdAt: f.createdAt }] } });
-    for (const pid of members) await send("SET_PRODUCT_FOLDER", { id: pid, folderId: f.id }).catch(() => {});
-    await reload(); toast(layer, t().folderRestoredToast);
+function openFolderActions(trigger, folder) {
+  openPopover(layer, trigger, (menu, close) => {
+    const item = (label, run) => h("button", { class: "menu-item", type: "button", role: "menuitem",
+      onclick: () => { close(true); run(); } }, label);
+    menu.append(item(t().folderUi.rename, () => openFolderSheet({ id: folder.id })),
+      item(t().folderUi.move, () => openFolderMove(folder)), item(t().deleteFolderBtn, () => confirmFolderDelete(folder)));
+  });
+}
+
+async function confirmFolderDelete(folder) {
+  let plan;
+  try { plan = await send("PREVIEW_FOLDER_DELETE", { id: folder.id }); }
+  catch (error) { toast(layer, folderError(error)); return; }
+  const tree = folderTree(state.folders);
+  const destination = plan.destination === null ? t().folderUi.root : folderPath(tree, plan.destination);
+  openSheet(layer, { title: t().deleteFolderBtn, build: (body, close) => {
+    const message = h("p", { class: "form-msg", role: "alert" });
+    const remove = h("button", { class: "pill tint danger", type: "button", onclick: async () => {
+      remove.disabled = true;
+      try {
+        const { token } = await send("DELETE_FOLDER", { id: folder.id, confirmation: plan.confirmation });
+        close();
+        if (stack.at(-1)?.folderId === folder.id) pop();
+        await refreshFolderViews();
+        toast(layer, t().folderDeletedToast(folder.name), { label: t().undo, run: async () => {
+          try { await send("RESTORE_FOLDER", { token }); await refreshFolderViews(); toast(layer, t().folderRestoredToast); }
+          catch (error) { toast(layer, folderError(error)); }
+        } });
+      } catch (error) {
+        message.textContent = folderError(error);
+        remove.disabled = false;
+      }
+    } }, t().deleteFolderBtn);
+    body.append(h("div", { class: "form" },
+      h("p", {}, t().folderUi.deleteName(folder.name)),
+      plan.products ? h("p", { class: "caption" }, plan.destination === null ? t().folderUi.ungroup(plan.products)
+        : t().folderUi.promoteProducts(plan.products, destination)) : null,
+      plan.children ? h("p", { class: "caption" }, t().folderUi.promoteFolders(plan.children, destination)) : null,
+      plan.renamed ? h("p", { class: "caption" }, t().folderUi.promotionConflict) : null,
+      message, h("div", { class: "pills-row" }, h("button", { class: "pill tint", type: "button", onclick: () => close() }, t().cancel), remove)));
   } });
 }
 
@@ -376,7 +865,7 @@ async function deleteFolder(f) {
 function alertsTab() {
   const s = state.settings;
   const withTargets = state.products.filter((p) => p.targetPrice !== undefined).sort((a, b) => (a.currentPrice - a.targetPrice) - (b.currentPrice - b.targetPrice));
-  const targetRow = (p) => h("button", { class: "row product", type: "button", onclick: () => openDetail(p.id) }, thumbOf(p),
+  const targetRow = (p) => h("button", { class: "row product", type: "button", onclick: () => openDetail(p.id) }, thumbOf(p, marketplaceOf(p)),
     h("span", { class: "row-main" }, h("span", { class: "row-title" }, p.title), h("span", { class: "row-cap" }, isTargetReached(p) ? t().targetReachedCap : t().targetLeftCap(money(Math.max(0, p.currentPrice - p.targetPrice))))),
     h("span", { class: "row-end" }, h("span", { class: "row-price num" }, money(p.targetPrice))));
   return [
@@ -408,8 +897,9 @@ function detailContent(s) {
     .then(([rows, shared]) => { s.hist = mergeHistory(rows ?? [], shared ?? []); s.render(); }).catch(() => { s.hist = []; s.render(); });
   const gone = isUnavailable(p), err = isErrored(p), hist = s.hist ?? [], kind = kindOf(p);
   const mine = hist.filter((x) => (x.priceKind ?? "unknown") === kind);
-  const low60 = isLow60(p, hist);
-  const max90 = mine.length ? Math.max(...mine.filter((x) => x.timestamp >= Date.now() - 90 * DAY).map((x) => x.price).concat(p.currentPrice)) : null;
+  const low60 = isLow60(p, mine);
+  const start90 = Date.now() - 90 * DAY;
+  const max90 = mine.length ? mine.reduce((max, point) => point.timestamp >= start90 ? Math.max(max, point.price) : max, p.currentPrice) : null;
   const was = !gone && p.previousPrice && p.previousPrice > p.currentPrice ? p.previousPrice : null;
   const rowOf = (label, value, cap) => h("div", { class: "row" }, h("span", { class: "row-main" }, h("span", { class: "row-title" }, label), cap ? h("span", { class: "row-cap" }, cap) : null), value === "" ? null : h("span", { class: "row-end" }, h("span", { class: "row-value num" }, value)));
   const price = h("div", { class: `hero-price num${gone ? " stale" : ""}` });
@@ -421,7 +911,7 @@ function detailContent(s) {
     price,
     was ? h("div", { class: "was num" }, h("s", {}, money(was))) : null,
     gone ? h("div", { class: "caption" }, `${t().lastPrice} · ${t().lastSeen(dateShort(lastSeenAt(p)))}`) : null,
-    err && p.lastError ? h("div", { class: "caption warn-text" }, `${t().capError}: ${p.lastError}`) : null,
+    p.lastError && p.trackingStatus === "error" ? h("div", { class: "caption warn-text" }, checkErrorText(p.lastErrorCode, p.lastError)) : null,
     heroRows.length ? group(...heroRows) : null);
 
   // chart card
@@ -436,8 +926,12 @@ function detailContent(s) {
 
   // facts
   const ins = insightOf(p);
-  const folderSelect = h("select", { class: "select", "aria-label": t().rowFolder, onchange: async (e) => { await send("SET_PRODUCT_FOLDER", { id: p.id, folderId: e.target.value || null }).catch(() => {}); await reload(); } },
-    h("option", { value: "", selected: !p.folderId }, t().folderNone), state.folders.map((f) => h("option", { value: f.id, selected: f.id === p.folderId }, f.name)));
+  const folderSelect = folderPicker(folderTree(state.folders), p.folderId ?? null, t().folderNone, t().rowFolder);
+  folderSelect.addEventListener("change", async () => {
+    try { await send("SET_PRODUCT_FOLDER", { id: p.id, folderId: folderSelect.value || null }); }
+    catch (error) { toast(layer, folderError(error)); }
+    await refreshFolderViews();
+  });
   const facts = [
     rowOf(t().rowStore, storeName(p)),
     p.variantLabel ? h("div", { class: "row" }, h("span", { class: "row-main" }, h("span", { class: "row-title" }, t().rowVariant), h("span", { class: "row-cap wrap" }, p.variantLabel))) : null,
@@ -458,10 +952,13 @@ function detailContent(s) {
 
   // actions
   const notify = h("button", { class: "pill tint", type: "button", disabled: gone, onclick: () => openTargetSheet(p) }, p.targetPrice !== undefined ? t().notifyBelow(money(p.targetPrice)) : t().notifySet);
-  const open = h("a", { class: "pill primary", href: p.canonicalUrl ?? p.url, target: "_blank", rel: "noopener noreferrer" }, t().openOn(storeName(p)));
+  const store = marketplaceOf(p);
+  const open = h("a", { class: "pill primary", href: p.canonicalUrl ?? p.url, target: "_blank", rel: "noopener noreferrer" },
+    store ? t().openOn(marketplaceName(store)) : t().openProductPage);
   const checkBtn = h("button", { class: "row action", type: "button", onclick: async () => {
     checkBtn.disabled = true; checkBtn.firstChild.textContent = t().checking;
-    try { await send("REFRESH_PRODUCT", { id: p.id }); s.histPromise = null; toast(layer, t().checkedToast); } catch { toast(layer, t().checkFailedToast); }
+    try { await send("REFRESH_PRODUCT", { id: p.id }); s.histPromise = null; toast(layer, t().checkedToast); }
+    catch (error) { toast(layer, checkErrorText(error.code, t().checkFailedToast)); }
     await reload();
   } }, h("span", { class: "row-title" }, t().checkNow));
   const actions = group(checkBtn,
@@ -508,11 +1005,15 @@ function drawDetailChart(s, p, host, hist, mine) {
   // fewer than 2 real data points in total (local + shared): say when data will come instead of drawing a blank chart
   if (Math.max(mine.length, hist.filter((x) => (x.priceKind ?? "unknown") === "unknown").length) < 2) { host.__chart?.destroy(); host.replaceChildren(h("p", { class: "hint-text" }, t().emptyHistory)); return; }
   if (!series[0].pts.length) { host.__chart?.destroy(); host.replaceChildren(h("p", { class: "hint-text" }, t().noHistory)); return; }
-  const lowAll = mine.length ? Math.min(...mine.map((x) => x.price)) : null, hiAll = mine.length ? Math.max(...mine.map((x) => x.price)) : null;
+  let lowAll = Infinity, hiAll = -Infinity;
+  for (const point of mine) {
+    lowAll = Math.min(lowAll, point.price);
+    hiAll = Math.max(hiAll, point.price);
+  }
   const fs = !!document.fullscreenElement && document.fullscreenElement.contains(host);
   renderChart(host, {
     series, yFormat: (v) => money(v), xFormat: dateShort, marker: true, animateKey: `detail:${p.id}`, ariaLabel: t().chartFor, fill: fs,
-    ref: lowAll !== null && hiAll !== null && lowAll < hiAll ? { v: lowAll, label: t().lowLine(money(lowAll)) } : undefined,
+    ref: lowAll < hiAll ? { v: lowAll, label: t().lowLine(money(lowAll)) } : undefined,
     tip: (pt, ser) => [money(pt.price), `${dateLong(pt.t)}${series.length > 1 ? ` · ${ser.name}` : ""}`],
   });
   activeCharts.set(host, () => drawDetailChart(s, p, host, hist, mine));
@@ -565,9 +1066,9 @@ const saveGroupSelection = debounce(async (folderId, entries) => {
 }, 300);
 
 async function loadGroupData(folderId) {
-  const items = state.products.filter((p) => p.folderId === folderId);
+  const items = folderProducts(folderId);
   const histories = await Promise.all(items.map((p) => send("GET_HISTORY", { productId: p.id, since: 0 }).catch(() => [])));
-  const entries = items.map((p, i) => ({ p, history: histories[i] ?? [], color: COLORS[i % COLORS.length], hay: `${p.title} ${p.id} ${p.ozonProductId ?? ""} ${String(p.id).replace(/^[a-z]+:/, "")}`.toLowerCase() }));
+  const entries = items.map((p, i) => ({ p, history: histories[i] ?? [], color: COLORS[i % COLORS.length], hay: `${productTitle(p)} ${p.id} ${p.ozonProductId ?? ""} ${String(p.id).replace(/^[a-z]+:/, "")}`.toLowerCase() }));
   const init = await initialHidden(folderId, entries);
   groupPrefs.hidden = init.hidden; groupPrefs.capped = init.capped;
   return entries;
@@ -591,7 +1092,7 @@ function groupSeries(entries) {
       if (before) pts = [{ timestamp: start, price: before.price }, ...pts];
       if (!pts.length) continue;
       const val = (price) => (groupPrefs.mode === "pct" ? (price / base - 1) * 100 : price);
-      out.push({ id: p.id + (ln.regular ? ":r" : ""), pid: p.id, name: p.title, color, dashed: ln.regular, gone, pts: pts.map((x) => ({ t: x.timestamp, v: val(x.price), price: x.price, base })) });
+      out.push({ id: p.id + (ln.regular ? ":r" : ""), pid: p.id, name: productTitle(p) || t().untitledProduct, color, dashed: ln.regular, gone, pts: pts.map((x) => ({ t: x.timestamp, v: val(x.price), price: x.price, base })) });
     }
   }
   return out;
@@ -608,11 +1109,11 @@ function groupContent(s, folderId, name) {
   const caption = h("p", { class: "caption" });
   const body = h("div", { class: "group-body" }, skeletonRows(4));
   page.append(h("h1", { class: "title" }, name), caption, body);
-  loadGroupData(folderId).then((entries) => { if (s.el.contains(page)) fillGroup(page, body, caption, folderId, entries); });
+  loadGroupData(folderId).then((entries) => { if (s.el.contains(page)) fillGroup(s, page, body, caption, folderId, entries); });
   return [page];
 }
 
-function fillGroup(page, body, caption, folderId, entries) {
+function fillGroup(screen, page, body, caption, folderId, entries) {
   const prefs = groupPrefs;
   body.replaceChildren();
   if (!entries.length) { caption.textContent = t().countProducts(0); body.append(emptyState(t().groupEmpty, t().tabFolders, () => pop())); return; }
@@ -647,7 +1148,7 @@ function fillGroup(page, body, caption, folderId, entries) {
   };
   const rows = entries.map((e) => {
     const gone = isUnavailable(e.p);
-    const cb = h("input", { type: "checkbox", checked: isSel(e), "aria-label": e.p.title, onchange: () => setSel([e], cb.checked) });
+    const cb = h("input", { type: "checkbox", checked: isSel(e), "aria-label": productTitle(e.p) || t().untitledProduct, onchange: () => setSel([e], cb.checked) });
     const nameEl = h("span", { class: "row-title" });
     const cap = gone ? h("span", { class: "row-cap" }, t().capGone(dateShort(e.p.unavailableSince ?? lastSeenAt(e.p)))) : null;
     const price = h("span", { class: `row-price num${gone ? " stale" : ""}` });
@@ -656,6 +1157,20 @@ function fillGroup(page, body, caption, folderId, entries) {
   });
   const list = group(...rows.map((r) => r.row));
   list.classList.add("check-list");
+  const rowsById = new Map(rows.map(({ e, row }) => [e.p.id, row]));
+  const choices = entries.map(({ p }) => p);
+  let orderDeferred = false;
+  screen.sortChoices = () => {
+    orderDeferred = list.contains(document.activeElement) || Boolean(list.querySelector(":active"));
+    if (orderDeferred) return;
+    const mode = folderSortOf(folderId);
+    const sorted = mode === DEFAULT_FOLDER_SORT ? choices : sortFolderProducts(choices, mode, state.lang, insightOf);
+    reorderRows(list, sorted.map((p) => rowsById.get(p.id)));
+  };
+  const afterChoice = () => requestAnimationFrame(() => { if (orderDeferred && list.isConnected) screen.sortChoices(); });
+  list.addEventListener("focusout", afterChoice);
+  list.addEventListener("pointerup", afterChoice);
+  list.addEventListener("pointercancel", afterChoice);
   const side = h("section", { class: "card side" }, h("div", { class: "searchrow" }, h("label", { class: "field" }, icon("search", "icon field-icon"), input, clear)), found,
     h("div", { class: "pills-row wrap" }, pills.sel, pills.des, pills.only, pills.chosen), list);
 
@@ -669,7 +1184,7 @@ function fillGroup(page, body, caption, folderId, entries) {
     clear.hidden = !needle();
     caption.textContent = t().groupCaption(entries.length, nSel);
     for (const r of rows) {
-      r.nameEl.replaceChildren(...highlight(r.e.p.title, prefs.filter));
+      r.nameEl.replaceChildren(...highlight(productTitle(r.e.p) || t().untitledProduct, prefs.filter));
       r.row.classList.toggle("dim", !matches(r.e));
       r.row.hidden = prefs.onlySelected && !isSel(r.e);
       r.cb.checked = isSel(r.e);
@@ -696,7 +1211,7 @@ function fillGroup(page, body, caption, folderId, entries) {
   input.addEventListener("input", debounce(() => { prefs.filter = input.value; renderList(); }, 150)); // only the list is touched, never the chart
 
   body.append(h("div", { class: "group-controls" }, rangeSeg.el, modeSeg.el, fsBtn), ...(regular ? [group(regular)] : []), h("div", { class: "group-grid" }, side, chartCard));
-  renderGroupChart(); renderList();
+  renderGroupChart(); renderList(); screen.sortChoices();
   activeCharts.set(chartHost, renderGroupChart);
 }
 
@@ -729,6 +1244,7 @@ window.addEventListener("resize", debounce(() => { if (document.fullscreenElemen
 /* ---- one-tap language switch (Russian <-> English) in the header; Settings has the same control ---- */
 async function setLanguage(id) {
   state.lang = id === "en" ? "en" : "ru"; setLang(state.lang); document.documentElement.lang = state.lang;
+  updateResizeLabels();
   try { await chrome.storage.sync.set({ language: state.lang }); } catch { /* ignore */ }
   renderTabbar(); renderRoot(); for (const sc of [...stack]) sc.render?.();
 }
@@ -738,10 +1254,9 @@ function langButton() {
 }
 const topActions = () => h("div", { class: "top-actions" }, langButton(), roundButton("more", t().ariaMore, (e) => openMore(e.currentTarget)));
 /* ---- shared price history (opt-in) and first-run states ---- */
-const SUPPORTED_URL = /^https:\/\/(?:(?:www\.)?(?:ozon|wildberries|aliexpress)\.ru|market\.yandex\.ru)\//;
 async function detectTab() {
   if (IN_TAB) return "unknown";
-  try { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab?.url && SUPPORTED_URL.test(tab.url) ? "store" : "other"; } catch { return "unknown"; }
+  try { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return marketplaceFromUrl(tab?.url) ? "store" : "other"; } catch { return "unknown"; }
 }
 /** Local history plus the shared one, one point per (kind, timestamp), oldest first. */
 function mergeHistory(local, shared) {
@@ -809,19 +1324,24 @@ function openSettings() {
       items: [["auto", t().themeAuto], ["light", t().themeLight], ["dark", t().themeDark]].map(([id, text]) => ({ id, text })) });
     const langSeg = segmented({ label: t().language, value: state.lang, onChange: (id) => setLanguage(id),
       items: [{ id: "ru", text: "Русский" }, { id: "en", text: "English" }] });
+    const checkMode = switchRow(t().useFetch, s.useFetch, (v) => saveSettings({ useFetch: v }), t().useFetchHint);
+    checkMode.querySelector(".row-cap").classList.add("wrap");
+    const savings = switchRow(t().showSavingsPanel, s.showSavingsPanel, setSavingsVisibility);
+    savings.classList.add("savings-setting");
     const field = (label, control) => h("div", { class: "row row-field" }, h("span", { class: "row-main" }, h("span", { class: "row-title" }, label)), h("span", { class: "row-end grow" }, control));
     return [
       h("h1", { class: "title" }, t().settingsTitle),
       sectionTitle(t().secCheck),
       group(numberRow(t().interval, s.checkIntervalMinutes, { min: 30, max: 1440, onChange: (v) => saveSettings({ checkIntervalMinutes: v }) }),
-        switchRow(t().useFetch, s.useFetch, (v) => saveSettings({ useFetch: v })), switchRow(t().globalPause, s.globalPause, (v) => saveSettings({ globalPause: v }))),
+        checkMode,
+        switchRow(t().globalPause, s.globalPause, (v) => saveSettings({ globalPause: v }))),
       sectionTitle(t().secCharts),
       group(switchRow(t().showRegular, s.showRegularPrice, (v) => saveSettings({ showRegularPrice: v }))),
       sectionTitle(t().secStores),
       group(h("div", { class: "row row-field" }, h("span", { class: "row-main" }, h("span", { class: "row-title" }, t().aeRow), h("span", { class: "row-cap wrap" }, state.ae ? t().aeEnabled : t().aeHint)),
         h("button", { class: "pill tint small", type: "button", onclick: () => (state.ae ? disableAe() : enableAe()) }, state.ae ? t().aeDisable : t().aeOn)),
         switchRow(t().sharedSwitch, state.shared === true, (v) => setShared(v), t().sharedHint)),
-      sectionTitle(t().secLook), group(field(t().theme, themeSeg.el), field(t().language, langSeg.el)),
+      sectionTitle(t().secLook), group(field(t().theme, themeSeg.el), field(t().language, langSeg.el), savings),
       sectionTitle(t().secData),
       group(h("button", { class: "row action", type: "button", onclick: async () => { try { download(`price-tracker-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(await send("EXPORT_DATA"))); } catch { /* ignore */ } } }, h("span", { class: "row-title" }, t().export)),
         h("button", { class: "row action", type: "button", onclick: pickImportFile }, h("span", { class: "row-title" }, t().import))),
@@ -893,48 +1413,118 @@ function shareLine() {
 }
 
 /* ================================================================ window size */
-function applySize(size) { document.documentElement.style.setProperty("--w", `${size.w}px`); document.documentElement.style.setProperty("--h", `${size.h}px`); }
-function setupResize() {
+const boundedSize = (axis, value) => clamp(Math.round(value), ...SIZE_LIMITS[axis]);
+let updateResizeLabels = () => {};
+async function setupResize(root) {
   if (IN_TAB) { document.body.classList.add("tab"); return; }
-  const cur = { ...DEFAULT_SIZE };
-  applySize(cur);
-  chrome.storage.local.get("popupSize").then((s) => {
-    const saved = s.popupSize;
-    if (saved && Number.isFinite(saved.w) && Number.isFinite(saved.h)) { cur.w = clamp(Math.round(saved.w), SIZE_LIMITS.minW, SIZE_LIMITS.maxW); cur.h = clamp(Math.round(saved.h), SIZE_LIMITS.minH, SIZE_LIMITS.maxH); applySize(cur); }
-  }).catch(() => {});
-  for (const side of ["left", "right"]) {
-    const grip = h("div", { class: `grip ${side}`, title: t().resetSize, role: "separator", "aria-label": "Resize" });
-    let start = null;
-    grip.addEventListener("pointerdown", (e) => { grip.setPointerCapture(e.pointerId); start = { x: e.screenX, y: e.screenY, w: cur.w, h: cur.h }; e.preventDefault(); });
-    grip.addEventListener("pointermove", (e) => {
-      if (!start) return;
-      cur.w = clamp(Math.round(start.w + (side === "right" ? e.screenX - start.x : start.x - e.screenX)), SIZE_LIMITS.minW, SIZE_LIMITS.maxW);
-      cur.h = clamp(Math.round(start.h + e.screenY - start.y), SIZE_LIMITS.minH, SIZE_LIMITS.maxH);
-      applySize(cur);
+  document.body.classList.add("toolbar-popup");
+  const { popupSize } = await chrome.storage.local.get("popupSize").catch(() => ({}));
+  const axes = ["w", "h"];
+  let preferred = Object.fromEntries(axes.map((axis) => {
+    const saved = popupSize?.[axis];
+    return [axis, Number.isFinite(saved) && saved > 0 ? boundedSize(axis, saved) : DEFAULT_SIZE[axis]];
+  }));
+  const apply = (size) => {
+    preferred = size;
+    for (const axis of axes) document.documentElement.style.setProperty(`--${axis}`, `${size[axis]}px`);
+  };
+  const save = () => chrome.storage.local.set({ popupSize: preferred }).catch(() => {});
+  const reset = () => { apply(DEFAULT_SIZE); save(); };
+  const renderedSize = () => ({ w: root.clientWidth, h: root.clientHeight });
+  let resizing = null;
+  const finish = (commit) => {
+    if (!resizing) return;
+    const { before } = resizing;
+    resizing = null;
+    if (!commit) apply(before);
+    else if (axes.some((axis) => before[axis] !== preferred[axis])) save();
+  };
+  apply(preferred);
+  const handles = [
+    { css: "resize-width", label: "resizeWidth", axis: "w", x: 1, y: 0 },
+    { css: "resize-height", label: "resizeHeight", axis: "h", x: 0, y: 1 },
+    { css: "grip left", label: "resizeBoth", x: -1, y: 1 },
+    { css: "grip right", label: "resizeBoth", x: 1, y: 1 },
+  ].map(({ css, label, axis, x, y }) => {
+    const attrs = axis ? { role: "separator", "aria-controls": root.id, "aria-orientation": axis === "w" ? "vertical" : "horizontal" } : { role: "group" };
+    const handle = h("div", { class: `resize-handle ${css}`, tabindex: "0", ...attrs });
+    handle.addEventListener("pointerdown", (e) => {
+      if (resizing || !e.isPrimary || e.button !== 0) return;
+      resizing = { id: e.pointerId, before: preferred, rendered: renderedSize(), startX: e.screenX, startY: e.screenY, x, y };
+      handle.setPointerCapture(e.pointerId);
+      e.preventDefault();
     });
-    const finish = () => { if (!start) return; start = null; chrome.storage.local.set({ popupSize: { ...cur } }).catch(() => {}); };
-    grip.addEventListener("pointerup", finish); grip.addEventListener("pointercancel", finish);
-    grip.addEventListener("dblclick", () => { Object.assign(cur, DEFAULT_SIZE); applySize(cur); chrome.storage.local.set({ popupSize: { ...cur } }).catch(() => {}); });
-    document.body.append(grip);
-  }
+    handle.addEventListener("dblclick", reset);
+    handle.addEventListener("keydown", (e) => {
+      if (resizing) {
+        if (e.key === "Escape") { e.preventDefault(); finish(false); }
+        return;
+      }
+      const step = e.shiftKey ? 40 : 10;
+      const arrow = { ArrowRight: ["w", x], ArrowLeft: ["w", -x], ArrowDown: ["h", y], ArrowUp: ["h", -y] }[e.key];
+      if (arrow?.[1]) {
+        const [dimension, direction] = arrow;
+        apply({ ...preferred, [dimension]: boundedSize(dimension, renderedSize()[dimension] + step * direction) });
+      } else if (axis && (e.key === "Home" || e.key === "End")) {
+        apply({ ...preferred, [axis]: SIZE_LIMITS[axis][e.key === "Home" ? 0 : 1] });
+      } else return;
+      e.preventDefault();
+      save();
+    });
+    root.append(handle);
+    return { handle, axis, label };
+  });
+  // Keep receiving events in the popup when a resize moves the handle away from the pointer.
+  window.addEventListener("pointermove", (e) => {
+    if (resizing?.id !== e.pointerId) return;
+    if (!e.buttons && e.pointerType === "mouse") { finish(false); return; }
+    const { before, rendered, startX, startY, x, y } = resizing;
+    const dw = Math.round(x * (e.screenX - startX));
+    const dh = Math.round(y * (e.screenY - startY));
+    apply({ w: dw ? boundedSize("w", rendered.w + dw) : before.w, h: dh ? boundedSize("h", rendered.h + dh) : before.h });
+  });
+  window.addEventListener("pointerup", (e) => { if (resizing?.id === e.pointerId) finish(true); });
+  window.addEventListener("pointercancel", (e) => { if (resizing?.id === e.pointerId) finish(false); });
+  window.addEventListener("blur", () => finish(false));
+  updateResizeLabels = () => {
+    for (const { handle, label } of handles) {
+      handle.setAttribute("aria-label", t()[label]);
+      handle.title = `${t()[label]}. ${t().resetSize}`;
+    }
+  };
+  updateResizeLabels();
+  new ResizeObserver(() => {
+    const actual = renderedSize();
+    for (const { handle, axis } of handles) {
+      if (!axis) continue;
+      handle.setAttribute("aria-valuemin", Math.min(SIZE_LIMITS[axis][0], actual[axis]));
+      handle.setAttribute("aria-valuemax", SIZE_LIMITS[axis][1]);
+      handle.setAttribute("aria-valuenow", actual[axis]);
+    }
+  }).observe(root);
 }
 
 /* ======================================================================= boot */
 (async function init() {
-  setupResize();
+  const root = document.getElementById("root");
+  const resizingReady = setupResize(root);
   app.append(stage, tabbar, layer);
   stage.append(rootScreen.el);
-  document.getElementById("root").append(app);
+  root.append(app);
   try { chrome.action.setBadgeText({ text: "" }); } catch { /* ignore */ }
   renderTabbar(); renderRoot();
-  const stored = await chrome.storage.sync.get({ ...DEFAULTS, language: "ru" });
+  const { language, showSavingsPanel, ...stored } = await chrome.storage.sync.get({ ...DEFAULTS, language: "ru" });
   await refreshAe();
   state.shared = (await chrome.storage.sync.get("sharedHistory").catch(() => ({}))).sharedHistory;
   state.tabKind = await detectTab();
-  state.lang = stored.language === "en" ? "en" : "ru"; setLang(state.lang); document.documentElement.lang = state.lang;
-  Object.keys(DEFAULTS).forEach((k) => { state.settings[k] = stored[k]; });
+  state.lang = language === "en" ? "en" : "ru"; setLang(state.lang); document.documentElement.lang = state.lang;
+  await resizingReady;
+  updateResizeLabels();
+  Object.assign(state.settings, stored);
+  state.settings.useFetch = stored.useFetch !== false;
+  if (!savingsStorageObserved) applySavingsVisibility(showSavingsPanel);
   applyTheme(stored.theme);
-  await loadShareState();
+  await Promise.all([loadShareState(), loadFailedRetry()]);
   renderTabbar(); await loadProducts(); renderRoot();
   // deep links from the toolbar popup (it cannot go fullscreen): open straight on the chart that was meant
   const link = new URLSearchParams(location.search);

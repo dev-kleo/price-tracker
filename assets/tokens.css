@@ -72,6 +72,7 @@
   --fade-h: 3.5rem;
   --popup-w: 420px;
   --popup-h: 600px;
+  --resize-rail: 0.75rem;
 
   /* ---- motion ------------------------------------------------------------ */
   --spring-response: 0.35;  /* seconds */
@@ -126,6 +127,7 @@
   --store-wb: #CB11AB;
   --store-ym: #FFCC00;
   --store-ae: #E62E04;
+  --badge-ae: #D32F2F;     /* 4.98:1 against white text at thumbnail size */
   --on-store: #FFFFFF;
   --on-store-ym: #000000;
   --chart-grid: var(--hairline);

@@ -6,10 +6,10 @@ const { check, finish } = reporter("availability-flow");
 const env = await launch();
 await env.setSync({ useFetch: false, notificationsEnabled: false });
 
-const SOLD = { ozon: ["soldout-widget", "soldout-ld-withprice", "soldout-text", "soldout-ld"], wb: ["soldout"], ym: ["soldout-text", "soldout-ld"] };
+const SOLD = { ozon: ["soldout-widget", "soldout-ld-withprice", "soldout-text", "soldout-ld"], wb: ["soldout"], ym: ["soldout-recommendations", "soldout-ld"] };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-async function open(site) { const page = await env.ctx.newPage(); await page.goto(SITES[site].url, { waitUntil: "load" }); return page; }
+async function open(site, query = "") { const page = await env.ctx.newPage(); await page.goto(SITES[site].url + query, { waitUntil: "load" }); return page; }
 async function track(site) {
   env.serving[site] = "available";
   const page = await open(site);
@@ -19,8 +19,10 @@ async function track(site) {
   return res;
 }
 const get = (site) => env.rpc("GET_PRODUCT", { ozonProductId: SITES[site].productId });
-const hist = async (site) => (await env.rpc("GET_HISTORY", { productId: SITES[site].productId, since: 0 })).length;
+const history = (site) => env.rpc("GET_HISTORY", { productId: SITES[site].productId, since: 0 });
+const hist = async (site) => (await history(site)).length;
 async function refresh(site, fixture) { env.serving[site] = fixture; return env.rpc("REFRESH_PRODUCT", { id: SITES[site].productId }); }
+const dbPut = (rec) => env.rpcPage.evaluate((r) => new Promise((res, rej) => { const o = indexedDB.open("ozon-price-tracker"); o.onsuccess = () => { const tx = o.result.transaction("products", "readwrite"); tx.objectStore("products").put(r); tx.oncomplete = () => { o.result.close(); res(true); }; tx.onerror = () => rej(tx.error); }; o.onerror = () => rej(o.error); }), rec);
 
 try {
   for (const site of ["ozon", "wb", "ym"]) {
@@ -98,22 +100,88 @@ try {
     await refresh(site, "available");
   }
 
+  console.log("\n=== Yandex Market fetch and popup ===");
+  await env.setSync({ useFetch: true, language: "ru", notificationsEnabled: true, digestMode: true });
+  const ozonFetch = await refresh("ozon", "available");
+  check("Ozon still uses the shared offscreen parser", ozonFetch.availability === "available" && ozonFetch.currentPrice === 1499, ozonFetch);
+  const sellerRequestStart = env.requests.length;
+  const fromSeller = await refresh("ym", "sellers");
+  check("YM fetch uses the price of an available seller on the original card without opening a tab",
+    fromSeller.currentPrice === 149 && fromSeller.availability === "available" &&
+    env.requests.slice(sellerRequestStart).filter((req) => req.site === "ym").length === 1 &&
+    env.requests.slice(sellerRequestStart).every((req) => !req.document), { fromSeller, requests: env.requests.slice(sellerRequestStart) });
+  const start = await get("ym");
+  const originalHistory = await history("ym");
+  await dbPut({ ...start, pendingPrice: { value: 31, at: Date.now() } });
+  const requestStart = env.requests.length;
+  await refresh("ym", "soldout-recommendations");
+  await refresh("ym", "soldout-recommendations");
+  let ym = await get("ym");
+  check("YM fetch twice confirms sold out without opening a product tab",
+    ym.status === "unavailable" && ym.unavailableChecks === 2 &&
+    env.requests.slice(requestStart).filter((req) => req.site === "ym").length === 2 &&
+    env.requests.slice(requestStart).every((req) => !req.document), env.requests.slice(requestStart));
+  check("YM shortage clears a pending recommendation price and preserves all verified data",
+    ym.pendingPrice === undefined && ym.currentPrice === start.currentPrice &&
+    ym.lowestPrice === start.lowestPrice && ym.highestPrice === start.highestPrice &&
+    ym.lastSuccessfulCheckAt === start.lastSuccessfulCheckAt && same(await history("ym"), originalHistory), ym);
+  const digest = () => env.sw.evaluate(async () => (await chrome.storage.local.get("digest")).digest ?? []);
+  check("YM shortage queues no price-change notifications", (await digest()).length === 0, await digest());
+  const popup = await env.ctx.newPage();
+  await popup.goto(`chrome-extension://${env.extId}/popup.html`);
+  const gone = popup.locator(".seg-item", { hasText: "Нет в наличии" });
+  await gone.click();
+  const ymRow = popup.locator(".list-host .row.product", { hasText: start.title });
+  check("YM shortage appears in the Russian out-of-stock category", (await ymRow.locator(".row-price.stale").count()) === 1);
+  await popup.close();
+
+  for (const bad of ["captcha", "captcha-redirect", "incomplete", "http404", "http500", "abort"]) {
+    const result = await refresh("ym", bad);
+    ym = await get("ym");
+    check(`YM fetch ${bad} stays unknown and preserves the last confirmed state`,
+      !!result?.error && (!bad.startsWith("captcha") || result.error.includes("капча")) &&
+      ym.trackingStatus === "error" && ym.status === "unavailable" && ym.unavailableChecks === 2 &&
+      ym.unavailableSince !== undefined && ym.currentPrice === start.currentPrice &&
+      same(await history("ym"), originalHistory), { result, ym });
+  }
+  check("YM unknown checks queue no price-change notifications", (await digest()).length === 0, await digest());
+
+  const existingHistory = await history("ym");
+  env.serving.ym = "selected-available";
+  const variantTab = await open("ym", "?sku=7001");
+  const variantSnap = await env.snapshotOf("ym");
+  const variantResult = await env.rpc("YM_TRACK", { snapshot: variantSnap });
+  await sleep(900);
+  await variantTab.close();
+  ym = await get("ym");
+  check("YM an available variant cannot overwrite an already tracked original card",
+    variantSnap.price?.value === 128 && !!variantResult?.error && ym.status === "unavailable" &&
+    ym.canonicalUrl === start.canonicalUrl && same(await history("ym"), existingHistory), { variantResult, ym });
+
   // --- scheduler: unavailable products are re-checked about daily, normal ones on the usual cadence
   console.log("\n=== scheduler ===");
   env.serving.ozon = "available";
-  const dbPut = (rec) => env.rpcPage.evaluate((r) => new Promise((res, rej) => { const o = indexedDB.open("ozon-price-tracker"); o.onsuccess = () => { const tx = o.result.transaction("products", "readwrite"); tx.objectStore("products").put(r); tx.oncomplete = () => { o.result.close(); res(true); }; tx.onerror = () => rej(tx.error); }; o.onerror = () => rej(o.error); }), rec);
+  env.serving.ym = "restocked";
+  await env.setSync({ useFetch: false, notificationsEnabled: false });
   const base = (await get("ozon"));
   const old = Date.now() - 2 * 3600e3, older = Date.now() - 26 * 3600e3;
   const mk = (id, extra) => ({ ...base, id, ozonProductId: id, title: `Sched ${id}`, url: `https://www.ozon.ru/product/x-${id}/`, canonicalUrl: `https://www.ozon.ru/product/${id}/`, createdAt: Date.now() - 9e8, folderId: null, ...extra });
   await dbPut(mk("5550001", { lastCheckedAt: old, status: undefined }));
   await dbPut(mk("5550002", { lastCheckedAt: old, status: "unavailable", unavailableSince: old, unavailableChecks: 2, availability: "unavailable" }));
   await dbPut(mk("5550003", { lastCheckedAt: older, status: "unavailable", unavailableSince: older, unavailableChecks: 2, availability: "unavailable" }));
+  await dbPut({ ...ym, lastCheckedAt: older });
   await env.sw.evaluate(() => chrome.alarms.create("ozon-price-check", { when: Date.now() + 200 }));
   for (let i = 0; i < 60; i++) { await sleep(1000); if (!(await env.rpc("GET_STATUS")).running && i > 3) break; }
   const lc = async (id) => (await env.rpc("GET_PRODUCT", { ozonProductId: id })).lastCheckedAt;
   check("scheduler: normal product checked", (await lc("5550001")) > old + 60e3, await lc("5550001"));
   check("scheduler: unavailable product (checked 2h ago) skipped", (await lc("5550002")) === old, await lc("5550002"));
   check("scheduler: unavailable product (checked 26h ago) re-checked", (await lc("5550003")) > older + 60e3, await lc("5550003"));
+  ym = await get("ym");
+  check("scheduler: YM automatically resumes tracking and records a verified restock price",
+    ym.trackingStatus === "active" && ym.status === "active" && ym.availability === "available" &&
+    ym.unavailableSince === undefined && ym.currentPrice === 119 && ym.previousPrice === start.currentPrice &&
+    same((await history("ym")).filter((point) => point.price !== 119), originalHistory) &&
+    (await history("ym")).some((point) => point.price === 119), ym);
   check("scheduler: forced 'check all' includes unavailable products", (await env.rpc("REFRESH_ALL")).started === true);
 } finally {
   await env.close();

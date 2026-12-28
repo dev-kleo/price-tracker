@@ -4,7 +4,11 @@ export const setLang = (l) => { lang = l === "en" ? "en" : "ru"; };
 const locale = () => (lang === "en" ? "en-GB" : "ru-RU");
 
 const rub = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
-export const money = (v) => rub.format(Math.round(v));
+export const money = (v, currency = "RUB") => {
+  if (currency === "RUB") return rub.format(Math.round(v));
+  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return "—";
+  return new Intl.NumberFormat(locale(), { style: "currency", currency }).format(v);
+};
 export const minus = "−";
 
 /** Signed percent from a fraction (-0.12 -> "−12%"). Small values keep one decimal; the decimal mark follows the language. */

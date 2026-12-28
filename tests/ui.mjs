@@ -54,6 +54,8 @@ const errors = [];
 const open = async (query = "", size = { width: 420, height: 600 }) => {
   const page = await env.ctx.newPage();
   await page.setViewportSize(size);
+  // Keep the popup layout and gesture coverage in this resizable test surface. tab-gestures.mjs also opens the actual toolbar popup.
+  await page.addInitScript(() => { chrome.tabs.getCurrent = async () => undefined; });
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(`chrome-extension://${env.extId}/popup.html${query}`);
@@ -201,21 +203,34 @@ await page.evaluate(() => document.documentElement.style.setProperty("--w", "420
 
 // ---- 6. gestures -----------------------------------------------------------------------------------------------------------------------------
 const tx = () => page.evaluate(() => { const s = document.querySelector(".screen.detail"); const m = s?.style.transform.match(/translate3d\(([-\d.]+)%/); return m ? parseFloat(m[1]) : 0; });
+await page.evaluate(() => document.documentElement.style.setProperty("--spring-response", "0.65"));
 await page.locator(".row.product").nth(2).click();
-await sleep(70);
+// Wait until the moving screen's empty header is under the pointer. The Back button itself cannot start a swipe.
+await page.waitForFunction(() => {
+  const screen = document.querySelector(".screen.detail");
+  return screen && screen.getBoundingClientRect().left < 140 && screen.getBoundingClientRect().left > 35 &&
+    document.elementFromPoint(330, 26) === screen.querySelector(".navbar");
+});
 const mid = await tx();
 check("push is mid-flight shortly after tap", mid > 0 && mid < 100, mid);
-await page.mouse.move(330, 300); await page.mouse.down(); await page.mouse.move(344, 300, { steps: 2 }); await sleep(16);
+await page.mouse.move(330, 26); await page.mouse.down(); await page.mouse.move(344, 26, { steps: 2 }); await sleep(16);
 const grabbed = await tx();
-await page.mouse.move(384, 300, { steps: 5 }); await sleep(16);
+await page.mouse.move(384, 26, { steps: 5 }); await sleep(16);
 const dragged = await tx();
 check("interrupting the push: pointer then drives the screen 1:1 from where it was (no jump)", Math.abs(dragged - grabbed - (40 / 420) * 100) < 4, { mid, grabbed, dragged });
-await page.mouse.move(412, 300, { steps: 6 }); await page.mouse.up(); await settle(1000);
+await sleep(150); await page.mouse.up();
+await page.waitForFunction(() => document.querySelector(".screen.detail")?.style.transform === "");
+await page.evaluate(() => document.documentElement.style.removeProperty("--spring-response"));
+await page.locator(".detail .back").click(); await page.locator(".screen.detail").waitFor({ state: "detached" });
+await page.locator(".row.product").nth(2).click(); await settle(900);
+const detailBack = await page.locator(".detail .back").boundingBox();
+await page.mouse.move(detailBack.x + detailBack.width + 12, 26); await page.mouse.down();
+await page.mouse.move(412, 26, { steps: 10 }); await page.mouse.up(); await settle(1000);
 check("dragging right past the middle goes back", (await page.locator(".screen.detail").count()) === 0);
 await page.locator(".row.product").nth(2).click(); await settle(900);
-await page.mouse.move(210, 300); await page.mouse.down(); for (const x of [215, 222, 232, 240]) { await page.mouse.move(x, 300); await sleep(120); } await sleep(300); await page.mouse.up(); await settle(900);
+await page.mouse.move(210, 26); await page.mouse.down(); for (const x of [215, 222, 232, 240]) { await page.mouse.move(x, 26); await sleep(120); } await sleep(300); await page.mouse.up(); await settle(900);
 check("a short slow drag springs back, screen stays", (await page.locator(".screen.detail").count()) === 1);
-await page.mouse.move(100, 300); await page.mouse.down(); await page.mouse.move(-1, 300, { steps: 4 });
+await page.mouse.move(210, 26); await page.mouse.down(); await page.mouse.move(100, 26, { steps: 4 });
 const rubber = await tx(); await page.mouse.up(); await settle(800);
 check("dragging left is rubber-banded, not free", rubber > -12 && rubber <= 0, rubber);
 await page.locator(".back").last().click(); await settle(800);
@@ -333,7 +348,8 @@ await env5.sw.evaluate(() => chrome.storage.local.set({ previousVersion: "2.5.0"
 await p5.reload(); await p5.waitForSelector(".row.product"); await sleep(600);
 await p5.locator(".topbar .round").first().click(); await sleep(400);
 await p5.locator(".menu-item", { hasText: "Настройки" }).click(); await sleep(800);
-check("footer reads «Версия 2.6» from the manifest", manifestVersion === "2.6" && /^Версия 2\.6( ·|$)/.test(await p5.locator(".version .caption").first().innerText()), manifestVersion);
+const versionCaption = await p5.locator(".version .caption").first().innerText();
+check("footer shows the installed manifest version", versionCaption.split(" · ")[0] === `Версия ${manifestVersion}`, versionCaption);
 check("first launch after an update shows «Обновлено с 2.5.0» and clears it", (await p5.locator(".version .caption").first().innerText()).includes("Обновлено с 2.5.0") && !(await env5.sw.evaluate(() => chrome.storage.local.get("previousVersion"))).previousVersion);
 await p5.screenshot({ path: path.join(SHOTS, "26-settings-version.png") });
 await p5.screenshot({ path: path.join(SHOTS, "18-settings-aliexpress.png") });
@@ -348,10 +364,10 @@ check("header shows a language button labelled with the other language (EN)", (a
 check("the button is at least 40px tall", (await p6.locator(".lang-btn").first().boundingBox()).height >= 39.5);
 await p6.screenshot({ path: path.join(SHOTS, "23-lang-button-ru.png") });
 await p6.locator(".lang-btn").first().click(); await sleep(500);
-check("one tap switches the whole interface to English", (await p6.locator("h1.title").innerText()) === "Products" && (await p6.locator(".tab").first().innerText()).includes("Products") && (await p6.locator(".lang-btn").first().innerText()) === "RU");
+check("one tap switches the whole interface to English", (await p6.locator("h1.title").innerText()) === "Products" && (await p6.locator(".tabbar .tab").first().innerText()).includes("Products") && (await p6.locator(".lang-btn").first().innerText()) === "RU");
 check("the choice is saved for the next open and for the page buttons", (await env6.sw.evaluate(() => chrome.storage.sync.get("language"))).language === "en");
 await p6.screenshot({ path: path.join(SHOTS, "24-lang-button-en.png") });
-await p6.locator(".tab", { hasText: "Folders" }).click(); await sleep(400);
+await p6.getByRole("tab", { name: "Folders", exact: true }).click(); await sleep(400);
 check("the button is on every tab and keeps the language", (await p6.locator(".lang-btn").first().innerText()) === "RU" && (await p6.locator("h1.title").innerText()) === "Folders");
 await p6.locator(".lang-btn").first().click(); await sleep(500);
 check("tap again: back to Russian", (await p6.locator("h1.title").innerText()) === "Папки" && (await p6.locator(".lang-btn").first().innerText()) === "EN");

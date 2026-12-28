@@ -48,12 +48,20 @@ export const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 /** Feedback on pointer-down (not click): `.pressed` is set within the same frame and released on pointer-up/cancel. */
 export function pressFeedback(container) {
   container.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
     const t = e.target.closest?.("[data-press], button, .row, .seg-item, .tab");
     if (!t || t.disabled || t.closest("[data-nopress]")) return;
     t.classList.add("pressed");
-    const off = () => { t.classList.remove("pressed"); window.removeEventListener("pointerup", off, true); window.removeEventListener("pointercancel", off, true); };
+    const off = (end) => {
+      if (end.type !== "blur" && end.pointerId !== e.pointerId) return;
+      t.classList.remove("pressed");
+      window.removeEventListener("pointerup", off, true);
+      window.removeEventListener("pointercancel", off, true);
+      window.removeEventListener("blur", off);
+    };
     window.addEventListener("pointerup", off, true);
     window.addEventListener("pointercancel", off, true);
+    window.addEventListener("blur", off);
   }, true);
 }
 
@@ -62,9 +70,10 @@ export function pressFeedback(container) {
  * Pointer-captured drag along one axis. Tracks the pointer 1:1 from the point where the drag committed (so there is no jump),
  * waits for ~10px of movement before choosing a direction, and reports release velocity for the spring.
  */
-export function drag(el, { axis = "x", canStart, onStart, onMove, onEnd } = {}) {
-  el.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
+export function drag(el, { axis = "x", directionRatio = 1, canStart, onStart, onMove, onEnd } = {}) {
+  let clearSequence;
+  const down = (e) => {
+    if (clearSequence || !e.isPrimary || e.button !== 0 || e.defaultPrevented) return;
     if (canStart && !canStart(e)) return;
     const hysteresis = token("--drag-hysteresis", 10);
     const id = e.pointerId, from = { x: e.clientX, y: e.clientY };
@@ -76,7 +85,7 @@ export function drag(el, { axis = "x", canStart, onStart, onMove, onEnd } = {}) 
       if (!active) {
         const along = Math.abs(axis === "x" ? dx : dy), across = Math.abs(axis === "x" ? dy : dx);
         if (along < hysteresis && across < hysteresis) return;
-        if (across > along) { stop(); return; }           // the gesture belongs to the other axis (scrolling): let it go
+        if (along < hysteresis || along < across * directionRatio) { stop(); return; }
         active = true; origin = main({ x: ev.clientX, y: ev.clientY });
         try { el.setPointerCapture(id); } catch { /* element may be gone */ }
         onStart?.(ev);
@@ -87,17 +96,35 @@ export function drag(el, { axis = "x", canStart, onStart, onMove, onEnd } = {}) 
       onMove?.(last, ev);
     };
     const velocity = () => { if (samples.length < 2) return 0; const a = samples[0], b = samples.at(-1); return b.t === a.t ? 0 : ((b.d - a.d) / (b.t - a.t)) * 1000; };
-    const up = (ev) => {
-      if (ev.pointerId !== id) return;
-      const wasActive = active, v = velocity();
+    const finish = (cancelled, at) => {
+      const v = !cancelled && at - (samples.at(-1)?.t ?? 0) <= 90 ? velocity() : 0;
       stop();
-      if (wasActive) onEnd?.({ d: last, v, cancelled: ev.type === "pointercancel" });
+      if (active) onEnd?.({ d: last, v, cancelled });
     };
-    const stop = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); try { el.releasePointerCapture(id); } catch { /* already released */ } };
+    const up = (ev) => { if (ev.pointerId === id) finish(ev.type !== "pointerup", ev.timeStamp); };
+    const lost = (ev) => { if (ev.target === el) up(ev); };
+    const blur = () => finish(true);
+    const anotherTouch = (ev) => { if (ev.pointerType === "touch" && ev.pointerId !== id) finish(true); };
+    const stop = () => {
+      clearSequence = undefined;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("pointerdown", anotherTouch);
+      window.removeEventListener("blur", blur);
+      el.removeEventListener("lostpointercapture", lost);
+      if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
+    };
+    clearSequence = stop;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
-  });
+    window.addEventListener("pointerdown", anotherTouch);
+    window.addEventListener("blur", blur);
+    el.addEventListener("lostpointercapture", lost);
+  };
+  el.addEventListener("pointerdown", down);
+  return () => { clearSequence?.(); el.removeEventListener("pointerdown", down); };
 }
 
 /** Mouse-wheel elasticity at the ends of a scroll area (a trackpad/wheel stand-in for touch rubber-banding). */
@@ -106,7 +133,7 @@ export function elastic(scroll, content) {
   let pull = 0, timer = 0;
   const sp = new Spring(0, { response: 0.4, threshold: 0.05, onUpdate: (v) => { content.style.transform = v ? `translate3d(0, ${v.toFixed(2)}px, 0)` : ""; } });
   scroll.addEventListener("wheel", (e) => {
-    if (reduced()) return;
+    if (reduced() || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const atTop = scroll.scrollTop <= 0, atBottom = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
     if (!((atTop && e.deltaY < 0) || (atBottom && e.deltaY > 0))) { pull = 0; return; }
     e.preventDefault();
@@ -151,9 +178,10 @@ export function openSheet(layer, { title, build, onClose, label }) {
   const body = Object.assign(document.createElement("div"), { className: "sheet-body" });
   sheet.append(grab, body);
   layer.append(scrim, sheet);
-  let closed = false;
+  let closed = false, stopDrag;
   const close = (instant = false) => {
     if (closed) return; closed = true; sheetOpen = null;
+    stopDrag?.();
     const done = () => { scrim.remove(); sheet.remove(); try { previous?.focus?.({ preventScroll: true }); } catch { /* ignore */ } onClose?.(); };
     if (instant) { sp.cancel(); done(); return; }
     sp.onRest = done; sp.to(height());
@@ -168,14 +196,14 @@ export function openSheet(layer, { title, build, onClose, label }) {
   scrim.addEventListener("pointerdown", () => close());
   const key = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
   sheet.addEventListener("keydown", key);
-  drag(sheet, {
+  stopDrag = drag(sheet, {
     axis: "y",
     canStart: (e) => grab.contains(e.target) || body.scrollTop <= 0,
     onStart: () => { base = sp.x; sp.cancel(); },
     onMove: (d) => { const y = base + d; sp.set(y >= 0 ? y : -rubber(-y, 48)); },
-    onEnd: ({ d, v }) => {
+    onEnd: ({ d, v, cancelled }) => {
       const flick = Math.abs(v) > 600;
-      const dismiss = project(Math.max(base + d, 0), v) > height() * 0.4 || (flick && v > 0);
+      const dismiss = !cancelled && (project(Math.max(base + d, 0), v) > height() * 0.4 || (flick && v > 0));
       sp.onRest = dismiss ? () => close(true) : () => {};
       if (dismiss) { closed = true; sheetOpen = null; sp.onRest = () => { scrim.remove(); sheet.remove(); try { previous?.focus?.({ preventScroll: true }); } catch { /* ignore */ } onClose?.(); }; }
       sp.to(dismiss ? height() : 0, { velocity: v, damping: flick ? token("--spring-flick-damping", 0.78) : undefined });

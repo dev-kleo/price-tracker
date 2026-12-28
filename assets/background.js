@@ -1,71 +1,991 @@
-import{s as j,i as s,f as k}from"./history-BX7UDuAK.js";const O="ozon-price-tracker",N=3,y="ozon-price-check",M={checkIntervalMinutes:60},o={products:"products",history:"priceHistory",metadata:"metadata",folders:"folders"};let B;function d(){return B??=new Promise((t,r)=>{const e=indexedDB.open(O,N);e.onupgradeneeded=ev=>{const a=e.result,i=e.transaction;if(a.objectStoreNames.contains(o.products)){const n=i.objectStore(o.products);n.indexNames.contains("ozonProductId")||n.createIndex("ozonProductId","ozonProductId",{unique:!0}),n.indexNames.contains("trackingStatus")||n.createIndex("trackingStatus","trackingStatus")}else{const n=a.createObjectStore(o.products,{keyPath:"id"});n.createIndex("ozonProductId","ozonProductId",{unique:!0}),n.createIndex("trackingStatus","trackingStatus")}if(!a.objectStoreNames.contains(o.history)){const n=a.createObjectStore(o.history,{keyPath:"id"});n.createIndex("productId","productId"),n.createIndex("productTimestamp",["productId","timestamp"])}a.objectStoreNames.contains(o.metadata)||a.createObjectStore(o.metadata,{keyPath:"key"});a.objectStoreNames.contains(o.folders)||a.createObjectStore(o.folders,{keyPath:"id"});if(ev.oldVersion>0&&ev.oldVersion<3){const pc=i.objectStore(o.products).openCursor();pc.onsuccess=()=>{const c=pc.result;c&&(c.value.folderId===void 0&&c.update({...c.value,folderId:null}),c.continue())}}},e.onsuccess=()=>t(e.result),e.onerror=()=>r(e.error),e.onblocked=()=>r(new Error("Database upgrade blocked"))}).catch(t=>{throw B=void 0,t})}async function l(t){return new Promise((r,e)=>{t.onsuccess=()=>r(t.result),t.onerror=()=>e(t.error)})}async function f(t){return new Promise((r,e)=>{t.oncomplete=()=>r(),t.onerror=()=>e(t.error),t.onabort=()=>e(t.error)})}async function I(t,r=0){const e=await d(),a=IDBKeyRange.bound([t,r],[t,Number.MAX_SAFE_INTEGER]);return l(e.transaction(o.history).objectStore(o.history).index("productTimestamp").getAll(a))}const DS={notificationsEnabled:!0,dropPercent:0,notifyLow:!0,notifyStock:!0,globalPause:!1,alertLowDays:0,alertBelowHighPct:0,digestMode:!1};const NE=async()=>(await chrome.storage.sync.get(DS)).notificationsEnabled;const NF=(t,r,e)=>chrome.notifications.create(`${t}-${Date.now()}`,{type:"basic",iconUrl:chrome.runtime.getURL("icon128.png"),title:r,message:e,priority:1});async function AL(t,r){const e=await chrome.storage.sync.get(DS);if(!e.notificationsEnabled||t.historyPriceKind!==r.historyPriceKind)return;if(e.dropPercent>0&&t.currentPrice>0&&r.currentPrice<t.currentPrice){const a=(t.currentPrice-r.currentPrice)/t.currentPrice*100;a>=e.dropPercent&&await AQ(`drop-${r.id}`,`Цена снизилась на ${Math.round(a)}%`,`${r.title}
-${k(t.currentPrice)} → ${k(r.currentPrice)}`)}e.notifyLow&&r.currentPrice<t.lowestPrice&&await AQ(`low-${r.id}`,"Минимальная цена за всё время",`${r.title}
-${k(r.currentPrice)}`);e.notifyStock&&t.availability==="unavailable"&&r.availability==="available"&&await AQ(`stock-${r.id}`,"Товар снова в наличии",`${r.title}
-${k(r.currentPrice)}`)
-const kind=r.historyPriceKind==="ozon_card"?"ozon_card":"unknown",nowT=Date.now();
-if(e.alertLowDays>0&&r.currentPrice<t.currentPrice&&(r.createdAt??nowT)<=nowT-e.alertLowDays*864e5/2){const pts=(await HW(r.id,kind,e.alertLowDays)).sort((x,y)=>x.timestamp-y.timestamp),others=pts.slice(0,-1);others.length&&Math.min(...others.map(x=>x.price))>r.currentPrice&&await AQ(`lowN-${r.id}`,`Минимальная цена за ${e.alertLowDays} дн.`,`${r.title}
-${k(r.currentPrice)}`)}
-if(e.alertBelowHighPct>0&&(r.createdAt??nowT)<=nowT-7*864e5){const pts=await HW(r.id,kind,90),mx=Math.max(r.currentPrice,t.currentPrice,...pts.map(x=>x.price)),thr=mx*(1-e.alertBelowHighPct/100);r.currentPrice<=thr&&t.currentPrice>thr&&await AQ(`high-${r.id}`,`Цена на ${e.alertBelowHighPct}% ниже максимума за 90 дн.`,`${r.title}
-${k(r.currentPrice)} (макс. ${k(mx)})`)}
+import { folderTree, normalizeFolders, mergeFolderBackup, uniqueFolderName, folderNameKey, MAX_FOLDER_DEPTH, MAX_FOLDERS, MAX_FOLDER_NAME } from "./folder-tree.js";
+import { DEFAULT_FOLDER_SORT, validFolderSort } from "./product-sort.js";
+import { createFailedRetry, FAILED_RETRY_ALARM } from "./failed-retry.js";
+import { isTrackingError } from "./product-status.js";
+import { checkingTabsReady, ownsCheckingTab, withCheckingTab } from "./checking-tabs.js";
+import "./ym-parser.js";
+import { marketplaceOf, marketplaceFromUrl } from "./marketplace-ui.js";
+import { NOTIFICATION_STORE, createNotificationStore, notificationQueue, priceReasons, priceEvent,
+  stockEvent, targetEvent, targetReached } from "./notifications.js";
+import{s as j,i as s}from"./history-BX7UDuAK.js";const O="ozon-price-tracker",N=4,y="ozon-price-check",M={checkIntervalMinutes:60},o={products:"products",history:"priceHistory",metadata:"metadata",folders:"folders"};let B;function d(){return B??=new Promise((t,r)=>{const e=indexedDB.open(O,N);e.onupgradeneeded=ev=>{const a=e.result,i=e.transaction;if(a.objectStoreNames.contains(o.products)){const n=i.objectStore(o.products);n.indexNames.contains("ozonProductId")||n.createIndex("ozonProductId","ozonProductId",{unique:!0}),n.indexNames.contains("trackingStatus")||n.createIndex("trackingStatus","trackingStatus")}else{const n=a.createObjectStore(o.products,{keyPath:"id"});n.createIndex("ozonProductId","ozonProductId",{unique:!0}),n.createIndex("trackingStatus","trackingStatus")}if(!a.objectStoreNames.contains(o.history)){const n=a.createObjectStore(o.history,{keyPath:"id"});n.createIndex("productId","productId"),n.createIndex("productTimestamp",["productId","timestamp"])}a.objectStoreNames.contains(o.metadata)||a.createObjectStore(o.metadata,{keyPath:"key"});a.objectStoreNames.contains(o.folders)||a.createObjectStore(o.folders,{keyPath:"id"});if(!a.objectStoreNames.contains(NOTIFICATION_STORE))createNotificationStore(a);if(ev.oldVersion>0&&ev.oldVersion<3){const pc=i.objectStore(o.products).openCursor();pc.onsuccess=()=>{const c=pc.result;c&&(c.value.folderId===void 0&&c.update({...c.value,folderId:null}),c.continue())}}},e.onsuccess=()=>t(e.result),e.onerror=()=>r(e.error),e.onblocked=()=>r(new Error("Database upgrade blocked"))}).catch(t=>{throw B=void 0,t})}async function l(t){return new Promise((r,e)=>{t.onsuccess=()=>r(t.result),t.onerror=()=>e(t.error)})}async function f(t){return new Promise((r,e)=>{t.oncomplete=()=>r(),t.onerror=()=>e(t.error),t.onabort=()=>e(t.error)})}async function I(t,r=0){const e=await d(),a=IDBKeyRange.bound([t,r],[t,Number.MAX_SAFE_INTEGER]);return l(e.transaction(o.history).objectStore(o.history).index("productTimestamp").getAll(a))}const DS={notificationsEnabled:!0,dropPercent:0,notifyLow:!0,notifyStock:!0,globalPause:!1,alertLowDays:0,alertBelowHighPct:0,digestMode:!1};const NE=async()=>(await chrome.storage.sync.get(DS)).notificationsEnabled;const notifications = notificationQueue({ open: d, request: l, committed: f, enabled: NE });
+
+function reportNotificationError(error) {
+  P.error("Notification queue failed", error);
 }
+
 async function PR(){const t=await d(),r=(await l(t.transaction(o.history).objectStore(o.history).getAll())).sort((i,n)=>i.timestamp-n.timestamp),e=Date.now()-90*864e5,a=new Map,c=[];for(const i of r){if(i.timestamp>=e)continue;const n=`${i.productId}|${i.priceKind??"unknown"}|${Math.floor(i.timestamp/6048e5)}`,g=a.get(n);g&&c.push(g.id),a.set(n,i)}c.length&&await LK(async()=>{const i=t.transaction(o.history,"readwrite");c.forEach(n=>i.objectStore(o.history).delete(n)),await f(i)})}
-async function EX(){const t=await d(),[r,e,fo]=await Promise.all([p(),l(t.transaction(o.history).objectStore(o.history).getAll()),FLs()]);return{app:"ozon-price-tracker",version:2,exportedAt:Date.now(),products:r,history:e,folders:fo}}
-const YMU=/^https:\/\/market\.yandex\.ru\//;const WBU=/^https:\/\/(www\.)?wildberries\.ru\//;const OZ=/^https:\/\/(www\.)?ozon\.ru\//;async function IM(t){if(!t||typeof t!="object"||!Array.isArray(t.products)||!Array.isArray(t.history))throw new Error("Неверный файл экспорта");if(t.products.length>1e3||t.history.length>2e5)throw new Error("Слишком большой файл");const fin=(Array.isArray(t.folders)?t.folders:[]).filter(x=>x&&typeof x.id=="string"&&x.id.length>0&&x.id.length<=64&&typeof x.name=="string"&&x.name.trim().length>0&&x.name.length<=40).slice(0,100).map(x=>({id:x.id,name:x.name.trim(),createdAt:Number.isFinite(x.createdAt)?x.createdAt:Date.now()})),fid=new Set([...(await FLs()).map(x=>x.id),...fin.map(x=>x.id)]),r=t.products.filter(a=>H(a)&&a.id===a.ozonProductId&&typeof a.canonicalUrl=="string"&&typeof a.url=="string"&&(/^\d{5,20}$/.test(a.id)&&OZ.test(a.canonicalUrl)&&OZ.test(a.url)||/^wb:\d{5,15}$/.test(a.id)&&WBU.test(a.canonicalUrl)&&WBU.test(a.url)||/^ym:\d{5,15}$/.test(a.id)&&YMU.test(a.canonicalUrl)&&YMU.test(a.url)||AEID.test(a.id)&&AEU.test(a.canonicalUrl)&&AEU.test(a.url))).map(a=>({...a,store:a.id.startsWith("wb:")?"wb":a.id.startsWith("ym:")?"ym":a.id.startsWith("ae:")?"ae":void 0,imageUrl:typeof a.imageUrl=="string"&&a.imageUrl.startsWith("https://")?a.imageUrl:void 0,trackingStatus:["active","paused","error"].includes(a.trackingStatus)?a.trackingStatus:"active",folderId:fid.has(a.folderId)?a.folderId:null,status:a.status==="unavailable"?"unavailable":void 0,unavailableSince:a.status==="unavailable"&&Number.isFinite(a.unavailableSince)?a.unavailableSince:void 0,unavailableChecks:a.status==="unavailable"?2:0,availabilityReason:a.status==="unavailable"&&a.availabilityReason==="removed"?"removed":a.status==="unavailable"?"out_of_stock":void 0,errorStreak:0})),e=new Set(r.map(a=>a.id)),a=t.history.filter(c=>c&&typeof c.id=="string"&&e.has(c.productId)&&s(c.price)&&Number.isFinite(c.timestamp));return await LK(async()=>{const c=await d(),i=c.transaction([o.products,o.history,o.folders],"readwrite");fin.forEach(n=>i.objectStore(o.folders).put(n)),r.forEach(n=>i.objectStore(o.products).put(n)),a.forEach(n=>i.objectStore(o.history).put({id:n.id,productId:n.productId,price:n.price,timestamp:n.timestamp,source:n.source??"import",priceKind:n.priceKind??"unknown"})),await f(i)}),{products:r.length,history:a.length,folders:fin.length}}
+async function EX() {
+  const tx = (await d()).transaction([o.products, o.history, o.folders]);
+  const [products, history, folders] = await Promise.all([o.products, o.history, o.folders]
+    .map((store) => l(tx.objectStore(store).getAll())));
+  return { app: "ozon-price-tracker", version: 3, exportedAt: Date.now(), products, history, folders: normalizeFolders(folders) };
+}
+const YMU = /^https:\/\/market\.yandex\.ru\//;
+const WBU = /^https:\/\/(www\.)?wildberries\.ru\//;
+const OZ = /^https:\/\/(www\.)?ozon\.ru\//;
+function backupStore(id) {
+  if (/^\d{5,20}$/.test(id)) return { host: OZ };
+  if (/^wb:\d{5,15}$/.test(id)) return { store: "wb", host: WBU };
+  if (/^ym:\d{5,15}$/.test(id)) return { store: "ym", host: YMU };
+  if (AEID.test(id)) return { store: "ae", host: AEU };
+  return {};
+}
+const productFreshness = (product) => Math.max(product.updatedAt ?? 0, product.lastCheckedAt ?? 0, product.lastSuccessfulCheckAt ?? 0);
+async function IM(data) {
+  if (!data || !Array.isArray(data.products) || !Array.isArray(data.history)) throw new Error("Неверный файл экспорта");
+  if (data.products.length > 1000 || data.history.length > 200000) throw new Error("Слишком большой файл");
+  const result = await LK(async () => {
+    const [existingFolders, existingProducts] = await Promise.all([FLs(), p()]);
+    const { folders, mapped, writes } = mergeFolderBackup(data.folders, existingFolders);
+    const local = new Map(existingProducts.map((item) => [item.id, item]));
+    const products = [];
+    for (const item of data.products) {
+      if (!H(item) || item.id !== item.ozonProductId || typeof item.canonicalUrl !== "string" || typeof item.url !== "string") continue;
+      const { store, host } = backupStore(item.id);
+      if (!host?.test(item.canonicalUrl) || !host.test(item.url)) continue;
+      const current = local.get(item.id);
+      const assigned = mapped.has(item.folderId) ? mapped.get(item.folderId) : item.folderId;
+      const folderId = item.folderId === null ? null : folders.has(assigned) ? assigned : folders.has(current?.folderId) ? current.folderId : null;
+      const available = item.status !== "unavailable";
+      const restored = { ...item, store, folderId,
+        imageUrl: typeof item.imageUrl === "string" && item.imageUrl.startsWith("https://") ? item.imageUrl : undefined,
+        trackingStatus: ["active", "paused", "error"].includes(item.trackingStatus) ? item.trackingStatus : "active",
+        status: available ? undefined : "unavailable",
+        unavailableSince: !available && Number.isFinite(item.unavailableSince) ? item.unavailableSince : undefined,
+        unavailableChecks: available ? 0 : 2,
+        availabilityReason: available ? undefined : item.availabilityReason === "removed" ? "removed" : "out_of_stock",
+        errorStreak: 0,
+      };
+      products.push(current && productFreshness(current) > productFreshness(item) ? { ...current, folderId } : restored);
+    }
+    const ids = new Set(products.map((item) => item.id));
+    const history = data.history.filter((point) => point && typeof point.id === "string" && ids.has(point.productId) &&
+      s(point.price) && Number.isFinite(point.timestamp));
+    const tx = (await d()).transaction([o.products, o.history, o.folders], "readwrite");
+    const done = f(tx);
+    for (const folder of writes) tx.objectStore(o.folders).put(folder);
+    for (const item of products) tx.objectStore(o.products).put(item);
+    for (const point of history) tx.objectStore(o.history).put({ id: point.id, productId: point.productId,
+      price: point.price, timestamp: point.timestamp, source: point.source ?? "import", priceKind: point.priceKind ?? "unknown" });
+    await done;
+    return { products: products.length, history: history.length, folders: writes.length };
+  });
+  if (result.folders || result.products) notifyFolderViews();
+  return result;
+}
 
 const DAYMS=864e5;
 async function HW(id,kind,days){const db=await d(),from=Date.now()-days*DAYMS;return(await l(db.transaction(o.history).objectStore(o.history).index("productTimestamp").getAll(IDBKeyRange.bound([id,from],[id,Number.MAX_SAFE_INTEGER])))).filter(x=>(x.priceKind??"unknown")===kind)}
-const AQ=(id,title,msg)=>LK(async()=>{if(!(await chrome.storage.sync.get(DS)).digestMode)return NF(id,title,msg);const{digest:q=[]}=await chrome.storage.local.get("digest");q.push({title,msg,at:Date.now()});await chrome.storage.local.set({digest:q.slice(-100)})});
-async function DG(){const{digest:q=[]}=await chrome.storage.local.get("digest");if(!q.length)return;await chrome.storage.local.remove("digest");if(!await NE())return;const lines=q.slice(0,6).map(x=>`${x.msg.split("\n")[0]} — ${x.title}`);q.length>6&&lines.push(`…ещё ${q.length-6}`);await NF("digest",`Дайджест цен: ${q.length}`,lines.join("\n"))}
 function SDG(){chrome.alarms.get("ozon-digest").then(a=>{if(a)return;const n=new Date;n.setHours(9,0,0,0),n.getTime()<=Date.now()&&n.setDate(n.getDate()+1),chrome.alarms.create("ozon-digest",{when:n.getTime(),periodInMinutes:1440})})}
-const HL=(t,ok,msg)=>LK(async()=>{const st=t.store==="wb"||t.store==="ym"?t.store:"ozon",{health:h0={}}=await chrome.storage.local.get("health"),prev=h0[st]??{fails:0};h0[st]=ok?{fails:0,lastOkAt:Date.now()}:{fails:prev.fails+1,lastError:msg,lastFailAt:Date.now(),lastOkAt:prev.lastOkAt};await chrome.storage.local.set({health:h0})});
+const HL = (product, ok, message, code, retryAt) => LK(async () => {
+  const store = product.store ?? "ozon";
+  const { health = {} } = await chrome.storage.local.get("health");
+  const previous = health[store] ?? { fails: 0 };
+  const cooldown = Math.max(previous.retryAt ?? 0, retryAt ?? 0);
+  const now = Date.now();
+  health[store] = ok ? { fails: 0, lastOkAt: now } : {
+    fails: previous.fails + 1, lastError: message, lastErrorCode: code, lastFailAt: now, lastOkAt: previous.lastOkAt,
+  };
+  if (cooldown > now) health[store].retryAt = cooldown;
+  await chrome.storage.local.set({ health });
+});
 function winStats(pts,now,days){const from=now-days*DAYMS;let prev=null;for(const x of pts)x.timestamp<=from&&(prev=x);const seq=[];prev&&seq.push({t:from,p:prev.price});for(const x of pts)x.timestamp>from&&seq.push({t:x.timestamp,p:x.price});if(!seq.length)return null;const items=seq.map((x,i)=>({p:x.p,w:Math.max(1,(i+1<seq.length?seq[i+1].t:now)-x.t)})).sort((a,b)=>a.p-b.p),total=items.reduce((a,b)=>a+b.w,0);let acc=0,median=items.at(-1).p;for(const x of items){acc+=x.w;if(acc>=total/2){median=x.p;break}}return{min:items[0].p,max:items.at(-1).p,median}}
-async function IN(){const db=await d(),[prods,hist]=await Promise.all([p(),l(db.transaction(o.history).objectStore(o.history).getAll())]),by=new Map;for(const x of hist){let a=by.get(x.productId);a||by.set(x.productId,a=[]),a.push(x)}const now=Date.now(),byId={};let totalDrop=0,dropped=0,drop30Total=0,drop30Count=0;for(const pr of prods){const kind=pr.historyPriceKind==="ozon_card"?"ozon_card":"unknown",pts=(by.get(pr.id)??[]).filter(x=>(x.priceKind??"unknown")===kind).sort((a,b)=>a.timestamp-b.timestamp);if(!pts.length||pr.status==="unavailable")continue;const cur=pr.currentPrice,span=(now-pts[0].timestamp)/DAYMS,w30=winStats(pts,now,30),w90=winStats(pts,now,90);let buy="none",discount="none",pct=0;if(span>=7&&w30)buy=cur<=w30.min&&w30.max>cur?"lowest":cur<=w30.min*1.03&&w30.max>cur*1.03?"near":cur>=w30.median*1.05?"above":"fair";if(span>=14&&w90){if(cur<=w90.median*.9)discount="real",pct=Math.round((1-cur/w90.median)*100);else if(pr.previousPrice>cur&&cur>=w90.median*.97)discount="fake",pct=Math.round((1-cur/pr.previousPrice)*100)}const drop=pts[0].price-cur;drop>0&&(totalDrop+=drop,dropped++);const t30=now-30*DAYMS,before30=pts.filter(x=>x.timestamp<=t30).at(-1),base30=before30?before30.price:span>=1?pts[0].price:cur,chg30=base30>0?cur/base30-1:0,d30=base30-cur;d30>0&&(drop30Total+=d30,drop30Count++);const p60=pts.filter(x=>x.timestamp>=now-60*DAYMS).map(x=>x.price).concat(cur),low60=span>=60&&cur<=Math.min(...p60)&&Math.max(...p60)>cur;byId[pr.id]={span:Math.round(span*10)/10,buy,discount,discountPct:pct,median30:w30?.median,median90:w90?.median,min30:w30?.min,max90:w90?.max,chg30,drop30:d30>0?d30:0,low60}}return{byId,summary:{totalDrop,dropped,total:prods.length,drop30Total,drop30Count}}}
-/* ---- folders ---- */
-async function FLs(){const db=await d();return(await l(db.transaction(o.folders).objectStore(o.folders).getAll())).sort((a,b)=>a.createdAt-b.createdAt)}
-function FNm(name,all,selfId){const n=String(name??"").replace(/\s+/g," ").trim();if(!n)throw new Error("Folder name is required");if(n.length>40)throw new Error("Folder name is too long");if(all.some(x=>x.id!==selfId&&x.name.toLowerCase()===n.toLowerCase()))throw new Error("A folder with this name already exists");return n}
-const FCreate=name=>LK(async()=>{const all=await FLs();if(all.length>=100)throw new Error("Too many folders");const fo={id:crypto.randomUUID(),name:FNm(name,all),createdAt:Date.now()},db=await d(),tx=db.transaction(o.folders,"readwrite");tx.objectStore(o.folders).add(fo);await f(tx);return fo});
-const FRename=(id,name)=>LK(async()=>{const all=await FLs(),cur=all.find(x=>x.id===id);if(!cur)throw new Error("Folder not found");const fo={...cur,name:FNm(name,all,id)},db=await d(),tx=db.transaction(o.folders,"readwrite");tx.objectStore(o.folders).put(fo);await f(tx);return fo});
-const FDelete=id=>LK(async()=>{const db=await d(),tx=db.transaction([o.folders,o.products],"readwrite");tx.objectStore(o.folders).delete(id);const cur=tx.objectStore(o.products).openCursor();cur.onsuccess=()=>{const c=cur.result;c&&(c.value.folderId===id&&c.update({...c.value,folderId:null}),c.continue())};await f(tx);return{ok:!0}});
-const FSetProduct=(id,folderId)=>LK(async()=>{if(folderId!==null&&!(await FLs()).some(x=>x.id===folderId))throw new Error("Folder not found");const cur=await T(id);if(!cur)throw new Error("Product not found");await u({...cur,folderId});return T(id)});
-let LQ=Promise.resolve();const LK=t=>{const r=LQ.then(t,t);return LQ=r.catch(()=>{}),r},WK=(t,r)=>LK(async()=>{const e=await T(t);e&&await u(r(e))});async function LO(t,r){const e=await d();return new Promise((a,i)=>{const n=e.transaction(o.history).objectStore(o.history).index("productTimestamp").openCursor(IDBKeyRange.bound([t,0],[t,Number.MAX_SAFE_INTEGER]),"prev");n.onsuccess=()=>{const c=n.result;if(!c)return a(void 0);if((c.value.priceKind??"unknown")===r)return a(c.value);c.continue()},n.onerror=()=>i(n.error)})}async function z(t,r,e,a="unknown"){const n=await LO(t,a),c=Date.now();if(!j(n,r,c))return;const g={id:`${t}:${c}:${crypto.randomUUID()}`,productId:t,price:r,timestamp:c,source:e,priceKind:a},D=await d(),A=D.transaction(o.history,"readwrite");A.objectStore(o.history).add(g),await f(A)}async function p(){const t=await d();return l(t.transaction(o.products).objectStore(o.products).getAll())}async function T(t){const r=await d();return l(r.transaction(o.products).objectStore(o.products).get(t))}async function h(t){const r=await d();return l(r.transaction(o.products).objectStore(o.products).index("ozonProductId").get(t))}async function u(t){const r=await d(),e=r.transaction(o.products,"readwrite");e.objectStore(o.products).put(t),await f(e)}async function L(t){return LK(async()=>{const r=await d(),e=r.transaction([o.products,o.history],"readwrite");e.objectStore(o.products).delete(t);const a=e.objectStore(o.history).index("productId").getAllKeys(t);a.onsuccess=()=>a.result.forEach(n=>e.objectStore(o.history).delete(n)),await f(e)})}async function $(t,r="page"){const e=await h(t.ozonProductId),a=Date.now();if(e)return v(e,t.price.value,r,{title:t.title,url:t.url,canonicalUrl:t.canonicalUrl,imageUrl:t.imageUrl,availability:t.availability,ozonCardPrice:t.ozonCardPrice,regularPrice:t.regularPrice});const i={id:t.ozonProductId,ozonProductId:t.ozonProductId,title:t.title,url:t.url,canonicalUrl:t.canonicalUrl,imageUrl:t.imageUrl,currentPrice:t.price.value,ozonCardPrice:t.ozonCardPrice,regularPrice:t.regularPrice,historyPriceKind:t.ozonCardPrice!==void 0?"ozon_card":"unknown",lowestPrice:t.price.value,highestPrice:t.price.value,currency:"RUB",availability:t.availability,trackingStatus:"active",lastCheckedAt:a,lastSuccessfulCheckAt:a,createdAt:a,updatedAt:a,targetAlertArmed:!0,folderId:null};return await LK(async()=>{await u(i),await z(i.id,t.price.value,r,t.ozonCardPrice!==void 0?"ozon_card":"unknown"),t.ozonCardPrice!==void 0&&s(t.regularPrice)&&await z(i.id,t.regularPrice,r,"unknown")}),i}async function v(t,r,e,a={}){if(!s(r))throw new Error("Invalid price observation");return LK(async()=>{const cur=await T(t.id);if(!cur)return t;t=cur,a=Object.fromEntries(Object.entries(a).filter(([,x])=>x!==void 0));const i=Date.now();if(t.historyPriceKind==="ozon_card"&&a.ozonCardPrice===void 0){const g={...t,...a,trackingStatus:t.trackingStatus==="paused"?"paused":"active",lastCheckedAt:i,lastSuccessfulCheckAt:i,updatedAt:i,lastError:void 0,status:"active",unavailableSince:void 0,unavailableChecks:0,availabilityReason:void 0,errorStreak:0};return await u(g),g}const n=a.ozonCardPrice!==void 0&&t.historyPriceKind!=="ozon_card";if(!n&&t.currentPrice>0&&Math.abs(r-t.currentPrice)/t.currentPrice>.4){const pd=t.pendingPrice;if(!(pd&&Math.abs(pd.value-r)/pd.value<=.05&&i-pd.at<864e5)){const g={...t,...a,pendingPrice:{value:r,at:i},trackingStatus:t.trackingStatus==="paused"?"paused":"active",lastCheckedAt:i,lastSuccessfulCheckAt:i,updatedAt:i,lastError:void 0,status:"active",unavailableSince:void 0,unavailableChecks:0,availabilityReason:void 0,errorStreak:0};return await u(g),g}}const c=!n&&r!==t.currentPrice,g={...t,...a,previousPrice:n?void 0:c?t.currentPrice:t.previousPrice,currentPrice:r,historyPriceKind:a.ozonCardPrice!==void 0?"ozon_card":t.historyPriceKind??"unknown",lowestPrice:n?r:Math.min(t.lowestPrice,r),highestPrice:n?r:Math.max(t.highestPrice,r),trackingStatus:t.trackingStatus==="paused"?"paused":"active",lastCheckedAt:i,lastSuccessfulCheckAt:i,updatedAt:i,lastError:void 0,status:"active",unavailableSince:void 0,unavailableChecks:0,availabilityReason:void 0,errorStreak:0,pendingPrice:void 0,lastVerifiedAt:i,targetAlertArmed:t.targetPrice!==void 0&&r>t.targetPrice?!0:t.targetAlertArmed};return await u(g),await z(t.id,r,e,a.ozonCardPrice!==void 0?"ozon_card":"unknown"),a.ozonCardPrice!==void 0&&s(a.regularPrice)&&await z(t.id,a.regularPrice,e,"unknown"),g})}async function G(t,r){await WK(t.id,e=>({...e,trackingStatus:e.trackingStatus==="paused"?"paused":"error",errorStreak:(e.errorStreak||0)+1,lastCheckedAt:Date.now(),updatedAt:Date.now(),lastError:r}))}const m=t=>{if(!t||typeof t!="object")return!1;const r=t;return typeof r.ozonProductId=="string"&&/^\d{5,20}$/.test(r.ozonProductId)&&typeof r.title=="string"&&r.title.trim().length>1&&typeof r.canonicalUrl=="string"&&r.canonicalUrl.startsWith("https://www.ozon.ru/")&&!!r.price&&s(r.price.value)&&(r.ozonCardPrice===void 0||s(r.ozonCardPrice))&&(r.regularPrice===void 0||s(r.regularPrice))},H=t=>{if(!t||typeof t!="object")return!1;const r=t;return typeof r.id=="string"&&typeof r.ozonProductId=="string"&&typeof r.title=="string"&&s(r.currentPrice)&&s(r.lowestPrice)&&s(r.highestPrice)},P={debug:(...t)=>{},info:(...t)=>{},warn:(...t)=>console.warn("[OPT]",...t),error:(...t)=>console.error("[OPT]",...t)};async function E(){const t=await d();if(!(await l(t.transaction(o.metadata).objectStore(o.metadata).get("legacy-v1")))?.value)try{const e=await chrome.storage.local.get(["products","trackedProducts"]),a=e.products??e.trackedProducts,i=Array.isArray(a)?a:Object.values(a??{});for(const c of i)H(c)?await u(c):P.warn("Skipped invalid legacy product");const n=t.transaction(o.metadata,"readwrite");n.objectStore(o.metadata).put({key:"legacy-v1",value:!0,completedAt:Date.now()}),await f(n)}catch(e){P.error("Legacy migration failed; source retained",e)}}class w extends Error{constructor(r,e){super(e),this.code=r,this.name="PriceCheckError"}code}function K(t,r){return r.targetPrice!==void 0&&(t.currentPrice>r.targetPrice||t.targetAlertArmed===!0)&&r.currentPrice<=r.targetPrice}async function b(t,r){await AL(t,r).catch(()=>{});if(r.targetPrice===void 0)return;K(t,r)?(await((await NE())&&chrome.notifications.create(`target-${r.id}-${Date.now()}`,{type:"basic",iconUrl:chrome.runtime.getURL("icon128.png"),title:"Целевая цена достигнута",message:`${r.title}
-${k(r.currentPrice)} — ваша цель ${k(r.targetPrice)}`,priority:2,requireInteraction:!0})),await chrome.action.setBadgeBackgroundColor({color:"#d93025"}),await chrome.action.setBadgeText({text:"!"}),await WK(r.id,x=>({...x,targetAlertArmed:!1}))):r.currentPrice>r.targetPrice&&!r.targetAlertArmed&&await WK(r.id,x=>({...x,targetAlertArmed:!0}))}const C=20,U=500,_=t=>new Promise(r=>setTimeout(r,t));async function F(t){for(let r=0;r<C;r+=1){if((await chrome.tabs.get(t)).status==="complete")return;await _(U)}}function V(t){return t?.match(/\/product\/(?:[^/?#]*-)?(\d{5,20})(?:[/?#]|$)/)?.[1]}async function q(t){return(await chrome.tabs.query({url:["https://www.ozon.ru/*","https://ozon.ru/*"]})).find(e=>V(e.url)===t.ozonProductId)}async function Y(t){let r,e=!1,ux=0;await F(t);for(let a=0;a<C;a+=1){try{const i=await chrome.tabs.sendMessage(t,{type:"GET_PAGE_SNAPSHOT"});if(m(i))return i;if(i&&i.unavailable){if(++ux>=2)return{unavailable:!0,reason:i.reason,ozonProductId:i.ozonProductId??null}}else ux=0;if(i&&i.blocked)throw new w("blocked","Ozon показал проверку (капча)")}catch(i){if(i instanceof w)throw i;r=i,e||(e=!0,await chrome.scripting.executeScript({target:{tabId:t},files:["assets/content.js"]}).catch(n=>{r=n}))}await _(U)}throw new w("price_not_found",r?"Не удалось прочитать страницу товара":"Не удалось подтвердить цену")}async function W(t){const r=await q(t);let e,ck;try{const a=r??await chrome.tabs.create({url:t.url,active:!1});if(a.id===void 0)throw new w("network_failure","Не удалось открыть страницу товара");r||(e=a.id);ck=a.id,CHK.add(ck);const i=await Y(a.id);if(i.unavailable){if(i.ozonProductId&&i.ozonProductId!==t.ozonProductId)throw new w("price_not_found","Открыта другая страница товара");return i}if(i.ozonProductId!==t.ozonProductId)throw new w("price_not_found","Открыта другая страница товара");return i}finally{CHK.delete(ck),e!==void 0&&await chrome.tabs.remove(e).catch(()=>{})}}const mw=t=>!!t&&typeof t=="object"&&/^wb:\d{5,15}$/.test(t.ozonProductId)&&typeof t.title=="string"&&t.title.trim().length>1&&t.canonicalUrl===`https://www.wildberries.ru/catalog/${t.ozonProductId.slice(3)}/detail.aspx`&&!!t.price&&s(t.price.value)&&(t.walletPrice===void 0||s(t.walletPrice));
-async function WB(t){const r=t.id.slice(3),e=(await chrome.tabs.query({url:["https://www.wildberries.ru/*","https://wildberries.ru/*"]})).find(a=>a.url?.includes(`/catalog/${r}/`));let a,ck;try{const i=e??await chrome.tabs.create({url:t.canonicalUrl,active:!1});if(i.id===void 0)throw new w("network_failure","Не удалось открыть страницу товара");e||(a=i.id),ck=i.id,CHK.add(ck),await F(i.id);let n,c=!1,ux=0;for(let g=0;g<30;g+=1){try{const o=await chrome.tabs.sendMessage(i.id,{type:"GET_WB_SNAPSHOT"});if(mw(o)){if(o.ozonProductId!==t.ozonProductId)throw new w("price_not_found","Открыта другая страница товара");return o}if(o&&o.unavailable){if(o.ozonProductId&&o.ozonProductId!==t.ozonProductId)throw new w("price_not_found","Открыта другая страница товара");if(++ux>=2)return{unavailable:!0,reason:o.reason,ozonProductId:o.ozonProductId??null}}else ux=0;if(o&&o.blocked)throw new w("blocked","Wildberries показал проверку (капча)")}catch(o){if(o instanceof w)throw o;n=o,c||(c=!0,await chrome.scripting.executeScript({target:{tabId:i.id},files:["assets/wb-content.js"]}).catch(d=>{n=d}))}await _(U)}throw new w("price_not_found",n?"Не удалось прочитать страницу товара":"Не удалось подтвердить цену")}finally{CHK.delete(ck),a!==void 0&&await chrome.tabs.remove(a).catch(()=>{})}}
-function PBK(text) {
-  const t = String(text).replace(/[\u00a0\u2000-\u200b\u202f]/g, " ").replace(/\s+/g, " ");
-  const rub = /(\d{1,3}(?: \d{3})+|\d+) ?₽/;
-  const toNum = (x) => Number(x.replace(/ /g, ""));
-  const m1 = t.match(rub);
-  if (!m1) return null;
-  const cur = toNum(m1[1]);
-  if (!(cur > 1 && cur < 1e8)) return null;
-  const rest = t.slice(m1.index + m1[0].length, m1.index + m1[0].length + 160);
-  const pay = rest.slice(0, 40).includes("Пэй");
-  const m2 = rest.match(rub);
-  const oldRaw = m2 ? toNum(m2[1]) : null;
-  const old = oldRaw !== null && oldRaw > cur ? oldRaw : null;
-  const pct = old !== null ? rest.slice(m2.index + m2[0].length, m2.index + m2[0].length + 40).match(/[−–-]\s?(\d{1,2}) ?%/)?.[1] : undefined;
-  return { cur, pay, old, pct: pct ? Number(pct) : null };
+function productInsights(products, history) {
+  const byProduct = new Map();
+  for (const point of history) {
+    if (!byProduct.has(point.productId)) byProduct.set(point.productId, []);
+    byProduct.get(point.productId).push(point);
+  }
+  const now = Date.now(), byId = Object.create(null);
+  let totalDrop = 0, dropped = 0, drop30Total = 0, drop30Count = 0;
+  for (const product of products) {
+    const kind = product.historyPriceKind === "ozon_card" ? "ozon_card" : "unknown";
+    const points = (byProduct.get(product.id) ?? []).filter((point) => (point.priceKind ?? "unknown") === kind)
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (!points.length || product.status === "unavailable") continue;
+    const current = product.currentPrice, span = (now - points[0].timestamp) / DAYMS;
+    const w30 = winStats(points, now, 30), w90 = winStats(points, now, 90);
+    let buy = "none", discount = "none", pct = 0;
+    if (span >= 7 && w30) buy = current <= w30.min && w30.max > current ? "lowest"
+      : current <= w30.min * 1.03 && w30.max > current * 1.03 ? "near" : current >= w30.median * 1.05 ? "above" : "fair";
+    if (span >= 14 && w90) {
+      if (current <= w90.median * .9) { discount = "real"; pct = Math.round((1 - current / w90.median) * 100); }
+      else if (product.previousPrice > current && current >= w90.median * .97) {
+        discount = "fake"; pct = Math.round((1 - current / product.previousPrice) * 100);
+      }
+    }
+    const drop = points[0].price - current;
+    if (drop > 0) { totalDrop += drop; dropped++; }
+    const before30 = points.filter((point) => point.timestamp <= now - 30 * DAYMS).at(-1);
+    const reference = before30 ?? (span >= 1 ? points[0] : null);
+    const base30 = reference ? reference.price : current;
+    const hasChangeReference = reference !== null && Number.isFinite(base30) && base30 > 0;
+    const chg30 = base30 > 0 ? current / base30 - 1 : 0, d30 = base30 - current;
+    if (d30 > 0) { drop30Total += d30; drop30Count++; }
+    const start60 = now - 60 * DAYMS;
+    const low60 = span >= 60 && Number.isFinite(current) &&
+      points.every((point) => point.timestamp < start60 || point.price >= current) &&
+      points.some((point) => point.timestamp >= start60 && point.price > current);
+    byId[product.id] = { span: Math.round(span * 10) / 10, buy, discount, discountPct: pct,
+      median30: w30?.median, median90: w90?.median, min30: w30?.min, max90: w90?.max,
+      chg30, hasChangeReference, drop30: d30 > 0 ? d30 : 0, low60 };
+  }
+  return { byId, summary: { totalDrop, dropped, total: products.length, drop30Total, drop30Count } };
 }
-const my=t=>!!t&&typeof t=="object"&&/^ym:\d{5,15}$/.test(t.ozonProductId)&&typeof t.title=="string"&&t.title.trim().length>1&&typeof t.canonicalUrl=="string"&&/^https:\/\/market\.yandex\.ru\/(?:card\/[^/?#]+|product--[^/?#]+)\/\d{5,15}$/.test(t.canonicalUrl)&&t.canonicalUrl.endsWith("/"+t.ozonProductId.slice(3))&&!!t.price&&s(t.price.value);
-async function YM(t){const r=t.id.slice(3),re=new RegExp(`/${r}(?:[/?#]|$)`),e=(await chrome.tabs.query({url:["https://market.yandex.ru/*"]})).find(a=>re.test(a.url??""));let a,ck;try{const i=e??await chrome.tabs.create({url:t.canonicalUrl,active:!1});if(i.id===void 0)throw new w("network_failure","Не удалось открыть страницу товара");e||(a=i.id),ck=i.id,CHK.add(ck),await F(i.id);let n,c=!1,ux=0;for(let g=0;g<30;g+=1){try{const o=await chrome.tabs.sendMessage(i.id,{type:"GET_YM_SNAPSHOT"});if(my(o)){if(o.ozonProductId!==t.ozonProductId)throw new w("price_not_found","Открыта другая страница товара");return o}if(o&&o.unavailable){if(o.ozonProductId&&o.ozonProductId!==t.ozonProductId)throw new w("price_not_found","Открыта другая страница товара");if(++ux>=2)return{unavailable:!0,reason:o.reason,ozonProductId:o.ozonProductId??null}}else ux=0;if(o&&o.blocked)throw new w("blocked","Яндекс Маркет показал проверку (капча)")}catch(o){if(o instanceof w)throw o;n=o,c||(c=!0,await chrome.scripting.executeScript({target:{tabId:i.id},files:["assets/ym-content.js"]}).catch(d=>{n=d}))}await _(U)}throw new w("price_not_found",n?"Не удалось прочитать страницу товара":"Не удалось подтвердить цену")}finally{CHK.delete(ck),a!==void 0&&await chrome.tabs.remove(a).catch(()=>{})}}
+
+async function IN() {
+  const tx = (await d()).transaction([o.products, o.history]);
+  const [products, history] = await Promise.all([l(tx.objectStore(o.products).getAll()), l(tx.objectStore(o.history).getAll())]);
+  return productInsights(products, history);
+}
+
+async function folderProductUpdates(ids) {
+  const keys = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && id))];
+  const tx = (await d()).transaction([o.products, o.history]);
+  const products = tx.objectStore(o.products), history = tx.objectStore(o.history).index("productId");
+  const [records, points] = await Promise.all([
+    Promise.all(keys.map((id) => l(products.get(id)))),
+    Promise.all(keys.map((id) => l(history.getAll(id)))),
+  ]);
+  const present = records.filter(Boolean);
+  return { products: present, insights: productInsights(present, points.flat()).byId };
+}
+
+/* ---- folders ---- */
+const folderError = (code) => Object.assign(new Error(code), { code });
+const notifyFolderViews = () => { void chrome.runtime.sendMessage({ type: "FOLDERS_CHANGED" }).catch(() => {}); };
+function notifyFolderProduct({ id, folderId }) {
+  if (folderId != null) void chrome.runtime.sendMessage({ type: "FOLDER_PRODUCT_CHECKED", id, folderId }).catch(() => {});
+}
+async function FLs() {
+  const db = await d();
+  return normalizeFolders(await l(db.transaction(o.folders).objectStore(o.folders).getAll()))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+}
+function requireFolder(tree, id) {
+  const folder = tree.byId.get(id);
+  if (!folder) throw folderError("folder_missing");
+  return folder;
+}
+function checkedParent(tree, parentId, id) {
+  if (parentId !== null) requireFolder(tree, parentId);
+  const path = tree.path(parentId);
+  if (id !== undefined && path.some((item) => item.id === id)) throw folderError("folder_cycle");
+  if (path.length + (id === undefined ? 1 : tree.height(id)) > MAX_FOLDER_DEPTH) throw folderError("folder_depth");
+  return parentId;
+}
+function checkedName(name, siblings, selfId) {
+  const value = typeof name === "string" ? name.replace(/\s+/g, " ").trim() : "";
+  if (!value) throw folderError("folder_name_required");
+  if (value.length > MAX_FOLDER_NAME) throw folderError("folder_name_long");
+  if (siblings.some((item) => item.id !== selfId && folderNameKey(item.name) === folderNameKey(value))) {
+    throw folderError("folder_duplicate");
+  }
+  return value;
+}
+async function folderMutation(operation) {
+  const result = await LK(operation);
+  notifyFolderViews();
+  return result;
+}
+async function saveFolder(folder) {
+  const tx = (await d()).transaction(o.folders, "readwrite");
+  tx.objectStore(o.folders).put(folder);
+  await f(tx);
+  return folder;
+}
+function FCreate(name, parentId = null) {
+  return folderMutation(async () => {
+    const folders = await FLs();
+    if (folders.length >= MAX_FOLDERS) throw folderError("folder_limit");
+    const tree = folderTree(folders);
+    checkedParent(tree, parentId);
+    return saveFolder({ id: crypto.randomUUID(), name: checkedName(name, tree.children(parentId)), parentId, createdAt: Date.now() });
+  });
+}
+function FRename(id, name) {
+  return folderMutation(async () => {
+    const tree = folderTree(await FLs());
+    const folder = requireFolder(tree, id);
+    return saveFolder({ ...folder, name: checkedName(name, tree.children(folder.parentId), id) });
+  });
+}
+async function setFolderSort(id, mode) {
+  if (!validFolderSort(mode)) throw folderError("folder_sort_invalid");
+  await LK(async () => {
+    const folder = requireFolder(folderTree(await FLs()), id);
+    if ((folder.sortMode ?? DEFAULT_FOLDER_SORT) === mode) return;
+    await saveFolder({ ...folder, sortMode: mode });
+    void chrome.runtime.sendMessage({ type: "FOLDER_SORT_CHANGED", folderId: id, mode }).catch(() => {});
+  });
+  return { mode };
+}
+function FMove(id, parentId = null) {
+  return folderMutation(async () => {
+    const tree = folderTree(await FLs());
+    const folder = requireFolder(tree, id);
+    if (folder.parentId === parentId) return folder;
+    checkedParent(tree, parentId, id);
+    checkedName(folder.name, tree.children(parentId));
+    return saveFolder({ ...folder, parentId });
+  });
+}
+
+function folderDeletion(tree, id, products) {
+  const folder = requireFolder(tree, id);
+  const siblings = tree.children(folder.parentId).filter((child) => child.id !== id);
+  const children = tree.children(id).map((child) => {
+    const moved = { ...child, parentId: folder.parentId, name: uniqueFolderName(child.name, siblings) };
+    siblings.push(moved);
+    return { original: child, moved };
+  });
+  const members = products.filter((p) => p.folderId === id);
+  const confirmation = JSON.stringify([folder.id, folder.parentId, folder.name,
+    children.map(({ original, moved }) => [original.id, original.name, moved.name]), members.map((p) => p.id)]);
+  return { folder, members, children, confirmation };
+}
+async function previewFolderDelete(id) {
+  return LK(async () => {
+    const plan = folderDeletion(folderTree(await FLs()), id, await p());
+    return { confirmation: plan.confirmation, products: plan.members.length, children: plan.children.length,
+      destination: plan.folder.parentId, renamed: plan.children.some(({ original, moved }) => original.name !== moved.name) };
+  });
+}
+const FOLDER_UNDO = "last-folder-deletion";
+function FDelete(id, confirmation) {
+  return folderMutation(async () => {
+    const plan = folderDeletion(folderTree(await FLs()), id, await p());
+    if (plan.confirmation !== confirmation) throw folderError("folder_changed");
+    const { folder, children, members } = plan;
+    const token = crypto.randomUUID();
+    const tx = (await d()).transaction([o.folders, o.products, o.metadata], "readwrite");
+    const done = f(tx);
+    tx.objectStore(o.folders).delete(id);
+    for (const { moved } of children) tx.objectStore(o.folders).put(moved);
+    for (const member of members) tx.objectStore(o.products).put({ ...member, folderId: folder.parentId });
+    tx.objectStore(o.metadata).put({ key: FOLDER_UNDO, token, folder, children, members: members.map((member) => member.id) });
+    await done;
+    return { token, parentId: folder.parentId };
+  });
+}
+function FRestore(token) {
+  return folderMutation(async () => {
+    const db = await d();
+    const undo = await l(db.transaction(o.metadata).objectStore(o.metadata).get(FOLDER_UNDO));
+    if (!undo || undo.token !== token) throw folderError("folder_changed");
+    const { folder, children, members } = undo;
+    const folders = await FLs();
+    const tree = folderTree(folders);
+    const parentId = folder.parentId !== null && tree.byId.has(folder.parentId) ? folder.parentId : null;
+    const restored = { ...folder, parentId };
+    if (tree.byId.has(folder.id)) throw folderError("folder_changed");
+    if (folders.length >= MAX_FOLDERS) throw folderError("folder_limit");
+    checkedParent(tree, parentId);
+    checkedName(folder.name, tree.children(parentId), folder.id);
+    const reparent = [];
+    for (const { original, moved } of children) {
+      const current = tree.byId.get(moved.id);
+      if (current?.parentId !== moved.parentId || current.name !== moved.name) continue;
+      if (tree.path(parentId).some((item) => item.id === current.id)) throw folderError("folder_changed");
+      if (tree.path(parentId).length + 1 + tree.height(current.id) > MAX_FOLDER_DEPTH) throw folderError("folder_depth");
+      reparent.push({ ...current, name: original.name, parentId: folder.id });
+    }
+    const products = await p();
+    const wanted = new Set(members);
+    const tx = db.transaction([o.folders, o.products, o.metadata], "readwrite");
+    const done = f(tx);
+    tx.objectStore(o.folders).add(restored);
+    for (const child of reparent) tx.objectStore(o.folders).put(child);
+    for (const product of products) {
+      if (wanted.has(product.id) && (product.folderId ?? null) === folder.parentId) {
+        tx.objectStore(o.products).put({ ...product, folderId: folder.id });
+      }
+    }
+    tx.objectStore(o.metadata).delete(FOLDER_UNDO);
+    await done;
+    return restored;
+  });
+}
+function FSetProduct(id, folderId) {
+  return folderMutation(async () => {
+    if (folderId !== null && !(await FLs()).some((folder) => folder.id === folderId)) throw folderError("folder_missing");
+    const current = await T(id);
+    if (!current) throw new Error("Product not found");
+    const next = { ...current, folderId };
+    await u(next);
+    return next;
+  });
+}
+
+let LQ=Promise.resolve();const LK=t=>{const r=LQ.then(t,t);return LQ=r.catch(()=>{}),r},WK=(t,r)=>LK(async()=>{const e=await T(t);e&&await u(r(e))});async function LO(t,r){const e=await d();return new Promise((a,i)=>{const n=e.transaction(o.history).objectStore(o.history).index("productTimestamp").openCursor(IDBKeyRange.bound([t,0],[t,Number.MAX_SAFE_INTEGER]),"prev");n.onsuccess=()=>{const c=n.result;if(!c)return a(void 0);if((c.value.priceKind??"unknown")===r)return a(c.value);c.continue()},n.onerror=()=>i(n.error)})}async function writeVerifiedPrice(product, source, timestamp, prices, previous) {
+  const points = [];
+  for (const [priceKind, price] of prices) {
+    if (j(await LO(product.id, priceKind), price, timestamp)) {
+      points.push({ id: `${product.id}:${timestamp}:${crypto.randomUUID()}`, productId: product.id,
+        price, timestamp, source, priceKind });
+    }
+  }
+
+  const events = [];
+  if (previous) {
+    const settings = await chrome.storage.sync.get(DS);
+    const transition = {
+      id: points.find((point) => point.priceKind === product.historyPriceKind)?.id ?? crypto.randomUUID(),
+      from: previous.currentPrice,
+      at: timestamp,
+    };
+    if (settings.notificationsEnabled) {
+      const reasons = await priceReasons(previous, product, settings,
+        (days) => HW(product.id, product.historyPriceKind, days), timestamp);
+      if (reasons.length) events.push(priceEvent(product, transition, reasons, settings.digestMode));
+      if (settings.notifyStock && previous.availability === "unavailable") {
+        events.push(stockEvent(product, transition, settings.digestMode));
+      }
+    }
+    // A legacy product can lack an arm flag. A verified crossing from above still qualifies.
+    if (product.targetAlertArmed === undefined && previous.currentPrice > product.targetPrice) product.targetAlertArmed = true;
+    if (targetReached(product)) {
+      product.targetAlertArmed = false;
+      if (settings.notificationsEnabled) events.push(targetEvent(product, transition));
+    }
+  }
+
+  const db = await d();
+  const stores = events.length ? [o.products, o.history, NOTIFICATION_STORE] : [o.products, o.history];
+  const tx = db.transaction(stores, "readwrite");
+  const done = f(tx);
+  tx.objectStore(o.products).put(product);
+  for (const point of points) tx.objectStore(o.history).add(point);
+  if (events.length) await Promise.all([done, notifications.add(tx, events)]);
+  else await done;
+  return events.length > 0;
+}
+async function p(){const t=await d();return l(t.transaction(o.products).objectStore(o.products).getAll())}async function T(t){const r=await d();return l(r.transaction(o.products).objectStore(o.products).get(t))}async function h(t){const r=await d();return l(r.transaction(o.products).objectStore(o.products).index("ozonProductId").get(t))}async function u(t){const r=await d(),e=r.transaction(o.products,"readwrite");e.objectStore(o.products).put(t),await f(e)}async function L(t){return LK(async()=>{const r=await d(),e=r.transaction([o.products,o.history],"readwrite");e.objectStore(o.products).delete(t);const a=e.objectStore(o.history).index("productId").getAllKeys(t);a.onsuccess=()=>a.result.forEach(n=>e.objectStore(o.history).delete(n)),await f(e)})}function priceFields(snapshot, store) {
+  const fields = {
+    title: snapshot.title, url: snapshot.url, canonicalUrl: snapshot.canonicalUrl,
+    ...(snapshot.imageUrl ? { imageUrl: snapshot.imageUrl } : {}), availability: "available",
+  };
+  if (store === "ym") Object.assign(fields, {
+    ymSku: snapshot.ymSku, priceBadge: snapshot.priceBadge, regularPrice: snapshot.regularPrice,
+    discountPercent: snapshot.discountPercent, promoCode: snapshot.promoCode, promoPercent: snapshot.promoPercent,
+  });
+  else if (store === "wb") fields.walletPrice = snapshot.walletPrice;
+  else if (store === "ae") fields.variantLabel = snapshot.variantLabel;
+  else Object.assign(fields, { ozonCardPrice: snapshot.ozonCardPrice, regularPrice: snapshot.regularPrice });
+  return fields;
+}
+
+function trackedIdentity(product, snapshot) {
+  if (snapshot.ozonProductId !== product.ozonProductId) return false;
+  if (product.store !== "ym") return true;
+  return sameYmProduct(ymLocation(product.canonicalUrl), ymLocation(snapshot.canonicalUrl)) &&
+    (!product.ymSku || snapshot.ymSku === product.ymSku);
+}
+
+const priceKind = (snapshot) => snapshot.ozonCardPrice === undefined ? "unknown" : "ozon_card";
+const priceSeries = (snapshot) => {
+  const kind = priceKind(snapshot);
+  const prices = [[kind, snapshot.price.value]];
+  if (kind === "ozon_card" && s(snapshot.regularPrice)) prices.push(["unknown", snapshot.regularPrice]);
+  return prices;
+};
+
+// The percentage triggers verification. The final decision requires an exact match from another page load.
+const unusualChange = (price, baseline) => s(baseline) && Math.abs(price - baseline) / baseline > 0.4;
+function quoteKey(snapshot) {
+  return JSON.stringify([snapshot.ozonProductId, snapshot.ymSku ?? null, snapshot.priceBadge ?? null, snapshot.walletPrice ?? null, priceSeries(snapshot)]);
+}
+function activeFields(product, now) {
+  return {
+    trackingStatus: product.trackingStatus === "paused" ? "paused" : "active",
+    lastCheckedAt: now, lastSuccessfulCheckAt: now, updatedAt: now, lastError: undefined, lastErrorCode: undefined,
+    status: "active", unavailableSince: undefined, unavailableChecks: 0, availabilityReason: undefined, errorStreak: 0,
+  };
+}
+
+// Called under LK. A deferred candidate changes neither the last verified observation nor any derived price field.
+async function savePrice(product, snapshot, source, confirmation) {
+  if (!trackedIdentity(product, snapshot) || snapshot.availability !== "available") {
+    throw new w("price_not_found", "Не удалось подтвердить предложение на странице товара");
+  }
+  const now = Date.now();
+  const kind = priceKind(snapshot);
+  if (product.historyPriceKind === "ozon_card" && kind !== "ozon_card") {
+    const next = { ...product, ...activeFields(product, now), availability: "available" };
+    await u(next);
+    return { product: next, verified: false };
+  }
+  const key = quoteKey(snapshot);
+  if (confirmation && (confirmation !== product.pendingPrice?.token || key !== product.pendingPrice?.quote)) {
+    return { product, verified: false };
+  }
+  const prices = priceSeries(snapshot);
+  const currentKind = product.historyPriceKind ?? "unknown";
+  const switchesKind = currentKind !== kind;
+  let unusual = false;
+  for (const [series, price] of prices) {
+    const baseline = series === currentKind ? product.currentPrice : (await LO(product.id, series))?.price;
+    unusual ||= unusualChange(price, baseline);
+  }
+  if (unusual && !confirmation) {
+    const token = product.pendingPrice?.quote === key && product.pendingPrice.token || crypto.randomUUID();
+    const next = { ...product, lastCheckedAt: now, pendingPrice: { value: snapshot.price.value, at: now, quote: key, token } };
+    await u(next);
+    return { product: next, verified: false, token };
+  }
+  const price = snapshot.price.value;
+  const changed = !switchesKind && product.currentPrice !== price;
+  const next = {
+    ...product, ...priceFields(snapshot, product.store), ...activeFields(product, now),
+    previousPrice: switchesKind ? undefined : changed ? product.currentPrice : product.previousPrice,
+    currentPrice: price, historyPriceKind: kind,
+    lowestPrice: switchesKind ? price : Math.min(product.lowestPrice, price),
+    highestPrice: switchesKind ? price : Math.max(product.highestPrice, price),
+    pendingPrice: undefined, lastVerifiedAt: now,
+    targetAlertArmed: product.targetPrice !== undefined && price > product.targetPrice ? true : product.targetAlertArmed,
+  };
+  const queued = await writeVerifiedPrice(next, source, now, prices, product);
+  return { product: next, queued, verified: true };
+}
+
+async function trackPrice(snapshot, store) {
+  if (snapshot.availability !== "available") throw new Error("Invalid product data");
+  const result = await LK(async () => {
+    const existing = await h(snapshot.ozonProductId);
+    if (existing) return savePrice(existing, snapshot, "page");
+    const now = Date.now(), price = snapshot.price.value;
+    const product = {
+      id: snapshot.ozonProductId, ozonProductId: snapshot.ozonProductId, store, ...priceFields(snapshot, store),
+      currentPrice: price, historyPriceKind: priceKind(snapshot), lowestPrice: price, highestPrice: price,
+      currency: "RUB", trackingStatus: "active", lastCheckedAt: now, lastSuccessfulCheckAt: now,
+      lastVerifiedAt: now, createdAt: now, updatedAt: now, targetAlertArmed: true, folderId: null,
+    };
+    await writeVerifiedPrice(product, "page", now, priceSeries(snapshot));
+    return { product };
+  });
+  if (result.queued) await notifications.flush().catch(reportNotificationError);
+  notifyFolderProduct(result.product);
+  return result.product;
+}
+
+async function observePage(snapshot, own) {
+  if (own || checks.has(snapshot.ozonProductId)) return;
+  if (snapshot.availability === "unavailable") {
+    const product = await h(snapshot.ozonProductId);
+    if (product && trackedIdentity(product, snapshot)) {
+      const updated = await UN(product, "out_of_stock");
+      notifyFolderProduct(updated);
+      return updated;
+    }
+    return;
+  }
+  if (snapshot.availability !== "available") return;
+  const result = await LK(async () => {
+    if (checks.has(snapshot.ozonProductId)) return null;
+    const product = await h(snapshot.ozonProductId);
+    if (!product) return { verified: true };
+    if (!trackedIdentity(product, snapshot)) return null;
+    return savePrice(product, snapshot, "page");
+  });
+  if (result?.product) notifyFolderProduct(result.product);
+  if (!result?.verified) return result?.product;
+  publishVerified(snapshot);
+  if (result.queued) await notifications.flush().catch(reportNotificationError);
+  return result.product;
+}
+
+function publishVerified(snapshot) {
+  const ym = ymLocation(snapshot.canonicalUrl);
+  if (!snapshot.ymSku && !ym?.sku && !ym?.offer) void SP(snapshot);
+}
+
+async function setTarget(id, targetPrice) {
+  if (targetPrice !== undefined && !s(targetPrice)) throw new Error("Invalid target price");
+  const result = await LK(async () => {
+    const product = await T(id);
+    if (!product) throw new Error("Product not found");
+    if (product.targetPrice === targetPrice) return { product };
+
+    const now = Date.now();
+    const next = { ...product, targetPrice, targetAlertArmed: targetPrice === undefined ? undefined : true, updatedAt: now };
+    let event;
+    if (targetReached(next)) {
+      next.targetAlertArmed = false;
+      if (await NE()) event = targetEvent(next, { id: crypto.randomUUID(), from: product.currentPrice, at: now });
+    }
+    if (!event) {
+      await u(next);
+      return { product: next };
+    }
+    const tx = (await d()).transaction([o.products, NOTIFICATION_STORE], "readwrite");
+    const done = f(tx);
+    tx.objectStore(o.products).put(next);
+    await Promise.all([done, notifications.add(tx, [event])]);
+    return { product: next, queued: true };
+  });
+  if (result.queued) await notifications.flush().catch(reportNotificationError);
+  return result.product;
+}
+
+async function recordCheckError(product, error) {
+  const updated = await LK(async () => {
+    const current = await T(product.id);
+    if (!current) return null;
+    const now = Date.now();
+    const next = { ...current, trackingStatus: current.trackingStatus === "paused" ? "paused" : "error",
+      errorStreak: (current.errorStreak || 0) + 1, lastCheckedAt: now, updatedAt: now, lastError: error.message, lastErrorCode: error.code };
+    await u(next);
+    return next;
+  });
+  if (updated) notifyFolderProduct(updated);
+}
+const m=t=>{if(!t||typeof t!="object")return!1;const r=t;return typeof r.ozonProductId=="string"&&/^\d{5,20}$/.test(r.ozonProductId)&&typeof r.title=="string"&&r.title.trim().length>1&&typeof r.canonicalUrl=="string"&&r.canonicalUrl===`https://www.ozon.ru/product/${r.ozonProductId}/`&&s(r.price?.value)&&(r.ozonCardPrice===void 0?["semantic-dom","json-ld"].includes(r.price.source):r.price.source==="ozon-card-dom"&&r.ozonCardPrice===r.price.value)&&(r.regularPrice===void 0||s(r.regularPrice))},H=t=>{if(!t||typeof t!="object")return!1;const r=t;return typeof r.id=="string"&&typeof r.ozonProductId=="string"&&typeof r.title=="string"&&s(r.currentPrice)&&s(r.lowestPrice)&&s(r.highestPrice)},P={debug:(...t)=>{},info:(...t)=>{},warn:(...t)=>console.warn("[OPT]",...t),error:(...t)=>console.error("[OPT]",...t)};async function E(){const t=await d();if(!(await l(t.transaction(o.metadata).objectStore(o.metadata).get("legacy-v1")))?.value)try{const e=await chrome.storage.local.get(["products","trackedProducts"]),a=e.products??e.trackedProducts,i=Array.isArray(a)?a:Object.values(a??{});for(const c of i)H(c)?await u(c):P.warn("Skipped invalid legacy product");const n=t.transaction(o.metadata,"readwrite");n.objectStore(o.metadata).put({key:"legacy-v1",value:!0,completedAt:Date.now()}),await f(n)}catch(e){P.error("Legacy migration failed; source retained",e)}}class w extends Error {
+  constructor(code, message) { super(message); this.code = code; this.name = "PriceCheckError"; }
+}
+const _ = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function V(url) { return new URL(url).pathname.match(/^\/product\/(?:[^/?#]*-)?(\d{5,20})\/?$/i)?.[1]; }
+const mw=t=>!!t&&typeof t=="object"&&/^wb:\d{5,15}$/.test(t.ozonProductId)&&typeof t.title=="string"&&t.title.trim().length>1&&t.canonicalUrl===`https://www.wildberries.ru/catalog/${t.ozonProductId.slice(3)}/detail.aspx`&&t.price?.source==="wb-dom"&&s(t.price.value)&&(t.walletPrice===void 0||s(t.walletPrice));
+const { parseLocation: ymLocation, sameProduct: sameYmProduct } = globalThis.__optYm;
+function my(snapshot) {
+  const loc = ymLocation(snapshot?.canonicalUrl);
+  return !!loc && snapshot.ozonProductId === `ym:${loc.id}` &&
+    snapshot.canonicalUrl === loc.canonical && snapshot.url === loc.canonical &&
+    typeof snapshot.title === "string" && snapshot.title.trim().length > 1 &&
+    snapshot.availability === "available" && snapshot.price?.source === "ym-dom" && s(snapshot.price.value) &&
+    (snapshot.ymSku === undefined || /^\d+$/.test(snapshot.ymSku)) &&
+    (!loc.sku || snapshot.ymSku === loc.sku);
+}
+
 const AEU=/^https:\/\/(www\.)?aliexpress\.ru\//,AEID=/^ae:\d{6,20}(?::\d{6,25})?$/,AE_HOSTS=["https://aliexpress.ru/*","https://www.aliexpress.ru/*"],AEI=id=>String(id).split(":")[1];
-const ma=t=>!!t&&typeof t=="object"&&AEID.test(t.ozonProductId)&&typeof t.title=="string"&&t.title.trim().length>1&&typeof t.canonicalUrl=="string"&&t.canonicalUrl.startsWith(`https://aliexpress.ru/item/${AEI(t.ozonProductId)}.html`)&&!!t.price&&s(t.price.value);
+const ma=t=>!!t&&typeof t=="object"&&AEID.test(t.ozonProductId)&&typeof t.title=="string"&&t.title.trim().length>1&&typeof t.canonicalUrl=="string"&&t.canonicalUrl===`https://aliexpress.ru/item/${AEI(t.ozonProductId)}.html${t.ozonProductId.split(":")[2] ? "?sku_id="+t.ozonProductId.split(":")[2] : ""}`&&t.price?.source==="ae-dom"&&s(t.price.value);
 /* AliExpress is optional: its host access is requested at runtime, so the content script is registered here only while the access is granted. */
 async function AEREG(){try{const ok=await chrome.permissions.contains({origins:AE_HOSTS}),ex=(await chrome.scripting.getRegisteredContentScripts({ids:["ae"]})).length>0;if(ok&&!ex){await chrome.scripting.registerContentScripts([{id:"ae",matches:AE_HOSTS,js:["assets/ae-content.js"],runAt:"document_idle",persistAcrossSessions:!0}]);for(const tab of await chrome.tabs.query({url:AE_HOSTS}))tab.id!==void 0&&await chrome.scripting.executeScript({target:{tabId:tab.id},files:["assets/ae-content.js"]}).catch(()=>{})}else if(!ok&&ex)await chrome.scripting.unregisterContentScripts({ids:["ae"]})}catch(e){P.warn("AliExpress script registration failed",e)}}
-async function AE(t){const want=AEI(t.id),sku=t.id.split(":")[2],e=(await chrome.tabs.query({url:AE_HOSTS})).find(a=>{try{const u=new URL(a.url);return u.pathname.includes(`/item/${want}.html`)&&(!sku||u.searchParams.get("sku_id")===sku)}catch{return!1}});if(!await chrome.permissions.contains({origins:AE_HOSTS}))throw new w("blocked","Нет доступа к AliExpress: включите его в настройках расширения");let a,ck;try{const i=e??await chrome.tabs.create({url:t.canonicalUrl,active:!1});if(i.id===void 0)throw new w("network_failure","Не удалось открыть страницу товара");e||(a=i.id),ck=i.id,CHK.add(ck),await F(i.id);let n,c=!1,ux=0;for(let g=0;g<30;g+=1){try{const o=await chrome.tabs.sendMessage(i.id,{type:"GET_AE_SNAPSHOT"});if(ma(o)){if(AEI(o.ozonProductId)!==want||sku&&o.ozonProductId!==t.id)throw new w("price_not_found","Открыт другой вариант товара");return o}if(o&&o.unavailable){if(o.ozonProductId&&AEI(o.ozonProductId)!==want)throw new w("price_not_found","Открыта другая страница товара");if(++ux>=2)return{unavailable:!0,reason:o.reason,ozonProductId:t.id}}else ux=0;if(o&&o.blocked)throw new w("blocked","AliExpress показал проверку (капча)")}catch(o){if(o instanceof w)throw o;n=o,c||(c=!0,await chrome.scripting.executeScript({target:{tabId:i.id},files:["assets/ae-content.js"]}).catch(d=>{n=d}))}await _(U)}throw new w("price_not_found",n?"Не удалось прочитать страницу товара":"Не удалось подтвердить цену")}finally{CHK.delete(ck),a!==void 0&&await chrome.tabs.remove(a).catch(()=>{})}}
 chrome.permissions.onAdded.addListener(()=>{AEREG()});chrome.permissions.onRemoved.addListener(()=>{AEREG()});AEREG();
 /* ---- Shared price history (opt-in, setting "sharedHistory"). Sends ONLY {store, product_id, price}; reads the history back for the chart. ----
-   Public price only: Ozon without the Ozon-card price, Yandex Market without the Yandex Pay price. No ids, URLs or user data are sent. */
+   Public price only: Ozon without the Ozon-card price, Yandex Market without the Yandex Pay price. No account IDs, page URLs, credentials or referrers are sent to the sharing service. */
 const SH_URL="https://functions.yandexcloud.net/d4er8jpm5j2k2ugmb2e5",SH_ID=/^[A-Za-z0-9_-]{1,40}$/,SH_THROTTLE=216e5,SH_TTL=108e5,SH_TIMEOUT=8e3;let SHQ=Promise.resolve();
 function SHKEY(id){const s=String(id??"");let m,store,pid;if(/^\d{5,20}$/.test(s))store="ozon",pid=s;else if(m=s.match(/^wb:(\d{5,15})$/))store="wb",pid=m[1];else if(m=s.match(/^ym:(\d{5,15})$/))store="ym",pid=m[1];else if(m=s.match(/^ae:(\d{6,20})(?::(\d{6,25}))?$/))store="ali",pid=m[1]+(m[2]?"-"+m[2]:"");else return null;return SH_ID.test(pid)?{store,pid}:null}
 function SHP(sn){const id=String(sn.ozonProductId??"");let p;if(/^\d/.test(id))p=sn.ozonCardPrice!==void 0?sn.regularPrice:sn.price?.value;else if(id.startsWith("ym:"))p=sn.priceBadge==="pay"?void 0:sn.price?.value;else p=sn.price?.value;return Number.isInteger(p)&&p>0&&p<1e8?p:null}
 async function SHON(){try{return(await chrome.storage.sync.get("sharedHistory")).sharedHistory===!0}catch{return!1}}
 async function SHFETCH(url,init){const ac=new AbortController,tm=setTimeout(()=>ac.abort(),SH_TIMEOUT);try{return await fetch(url,{...init,signal:ac.signal,credentials:"omit",referrerPolicy:"no-referrer",cache:"no-store"})}finally{clearTimeout(tm)}}
-async function SP(sn){try{if(!sn||sn.availability!=="available")return;const k=SHKEY(sn.ozonProductId),price=k&&SHP(sn);if(!k||price===null||!await SHON())return;const key=`${k.store}:${k.pid}`;SHQ=SHQ.then(async()=>{const{spSent={}}=await chrome.storage.local.get("spSent"),last=spSent[key],now=Date.now();if(last&&last[0]===price&&now-last[1]<SH_THROTTLE)return;spSent[key]=[price,now];const keys=Object.keys(spSent);if(keys.length>1500)for(const o of keys.sort((a,b)=>spSent[a][1]-spSent[b][1]).slice(0,300))delete spSent[o];await chrome.storage.local.set({spSent});let ok=!1;try{const r=await SHFETCH(SH_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({store:k.store,product_id:k.pid,price})});ok=r.status<500}catch{}if(!ok){const cur=(await chrome.storage.local.get("spSent")).spSent??{};last?cur[key]=last:delete cur[key];await chrome.storage.local.set({spSent:cur})}}).catch(()=>{})}catch{}}
-async function SHGET(id){try{const k=SHKEY(id);if(!k||!await SHON())return[];const ck=`${k.store}:${k.pid}`,now=Date.now(),{spCache={}}=await chrome.storage.local.get("spCache"),hit=spCache[ck],out=a=>a.map(([timestamp,price])=>({timestamp,price,source:"shared",priceKind:"unknown"}));if(hit&&now-hit.ts<SH_TTL)return out(hit.rows);let rows=null;try{const r=await SHFETCH(`${SH_URL}?store=${k.store}&product_id=${encodeURIComponent(k.pid)}`,{method:"GET"});if(r.ok){const j=await r.json();if(Array.isArray(j))rows=j.slice(-1e3).map(x=>[Date.parse(x?.ts),x?.price]).filter(([t,p])=>Number.isFinite(t)&&Number.isInteger(p)&&p>0)}else if(r.status<500)rows=[]}catch{}if(rows===null)return hit?out(hit.rows):[];const cur=(await chrome.storage.local.get("spCache")).spCache??{};cur[ck]={ts:now,rows};const keys=Object.keys(cur);if(keys.length>40)for(const o of keys.sort((a,b)=>cur[a].ts-cur[b].ts).slice(0,keys.length-40))delete cur[o];await chrome.storage.local.set({spCache:cur});return out(rows)}catch{return[]}}
-async function YF(t){try{if(!(await chrome.storage.sync.get({useFetch:!0})).useFetch)return null;const id=t.ozonProductId.slice(3),r=await fetch(t.canonicalUrl,{credentials:"include",headers:{Accept:"text/html"}});if(r.status===404)return{unavailable:!0,reason:"removed",ozonProductId:t.ozonProductId};if(!r.ok||new URL(r.url).hostname!=="market.yandex.ru"||!r.url.includes(id))return null;const html=await r.text();let pr=null;for(const m of html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g))try{const j=JSON.parse(m[1]),list=Array.isArray(j)?j:j["@graph"]??[j],x=list.find(y=>y&&y["@type"]==="Product");if(x){pr=x;break}}catch{}if(!pr)return null;const o=Array.isArray(pr.offers)?pr.offers[0]:pr.offers;if(!o||!String(o.url??"").includes("/"+id)||/OutOfStock|SoldOut|Discontinued/i.test(String(o.availability??"")))return null;const zi=html.indexOf('data-zone-name="price"'),blk=zi>=0?PBK(html.slice(zi,zi+4e3).replace(/<!--[\s\S]*?-->/g,"").replace(/<[^>]+>/g," ")):null,pm=html.match(/data-zone-data="([^"]*promoCode[^"]*)"/);let pc,pp;if(pm)try{const dj=JSON.parse(pm[1].replace(/&quot;/g,'"'));if(/^[A-Za-z0-9_-]{3,30}$/.test(dj.promocode??"")){pc=dj.promocode;const px=html.slice(html.indexOf(pm[0]),html.indexOf(pm[0])+1500).replace(/<!--[\s\S]*?-->/g,"").replace(/<[^>]+>/g," ").match(/[−–-]\s*(\d{1,2})\s*%/);pp=px?Number(px[1]):void 0}}catch{}const img=Array.isArray(pr.image)?pr.image[0]:pr.image,snap={ozonProductId:t.ozonProductId,regularPrice:blk?blk.old:void 0,discountPercent:blk?blk.pct:void 0,priceBadge:blk?blk.pay?"pay":null:void 0,promoCode:pc,promoPercent:pp,title:String(pr.name??"").trim(),url:t.canonicalUrl,canonicalUrl:t.canonicalUrl,imageUrl:typeof img=="string"&&img.startsWith("https://")?img:void 0,price:{value:blk?blk.cur:Math.round(Number(o.price??o.lowPrice)),source:"ym-json-ld",confidence:.96},availability:"available"};return my(snap)?snap:null}catch{return null}}
-const UREASON=new Set(["out_of_stock","removed"]),CHK=new Set();
-async function UN(t,reason){return LK(async()=>{const cur=await T(t.id);if(!cur)return t;const now=Date.now(),n=(cur.unavailableChecks??0)+1,g={...cur,unavailableChecks:n,availabilityReason:UREASON.has(reason)?reason:"out_of_stock",trackingStatus:cur.trackingStatus==="paused"?"paused":"active",lastCheckedAt:now,updatedAt:now,lastError:void 0,errorStreak:0};if(n>=2){g.status="unavailable";g.unavailableSince=cur.unavailableSince??now;g.availability="unavailable"}await u(g);return g})}
-async function TF(t){try{if(t.store==="wb")return null;if(!(await chrome.storage.sync.get({useFetch:!0})).useFetch)return null;const r=await fetch(t.canonicalUrl??t.url,{credentials:"include",headers:{Accept:"text/html"}});if(!r.ok||!/(^|\.)ozon\.ru$/.test(new URL(r.url).hostname))return null;const e=await r.text();if(/<title>[^<]*(captcha|antibot|доступ ограничен)/i.test(e))return null;(await chrome.runtime.getContexts({contextTypes:["OFFSCREEN_DOCUMENT"]})).length||await chrome.offscreen.createDocument({url:"offscreen.html",reasons:["DOM_PARSER"],justification:"Parse product pages without opening tabs"});const a=await chrome.runtime.sendMessage({type:"OFFSCREEN_PARSE",html:e,url:r.url});return m(a)&&a.ozonProductId===t.ozonProductId&&a.availability!=="unavailable"&&!(t.historyPriceKind==="ozon_card"&&a.ozonCardPrice===void 0)?a:null}catch{return null}}
-async function x(t){t=await T(t.id)??t;try{const r=t.store==="wb"?await WB(t):t.store==="ae"?await AE(t):t.store==="ym"?await YF(t)??await YM(t):await TF(t)??await W(t);if(r.unavailable||r.availability==="unavailable"){const u2=await UN(t,r.reason||"out_of_stock");return await HL(t,!0).catch(()=>{}),u2}const e=await v(t,r.price.value,"background",{title:r.title,url:r.url,canonicalUrl:r.canonicalUrl,imageUrl:r.imageUrl,availability:r.availability,ozonCardPrice:r.ozonCardPrice,regularPrice:r.regularPrice,walletPrice:r.walletPrice,discountPercent:r.discountPercent,priceBadge:r.priceBadge,promoCode:r.promoCode,promoPercent:r.promoPercent,variantLabel:r.variantLabel});return await HL(t,!0).catch(()=>{}),await b(t,e).catch(a=>P.error("Target notification failed",a)),e}catch(r){const e=r instanceof w?r.message:r instanceof TypeError?"Временная сетевая ошибка":"Ошибка проверки цены";await HL(t,!1,e).catch(()=>{});throw await G(t,e),r}}async function X(t){for(;;){const r=t.shift();if(!r)return;await x(r).catch(()=>{}),await _(1e3+Math.random()*3e3)}}let RUN=0,LP=0;async function J(t){if(RUN)return;RUN++;try{const r=await chrome.storage.sync.get({...DS,checkIntervalMinutes:60});if(!t&&r.globalPause)return;const e=Math.max(30,Number(r.checkIntervalMinutes)||60)*6e4,a=(await p()).filter(i=>i.trackingStatus!=="paused"&&(t||!i.lastCheckedAt||Date.now()-i.lastCheckedAt>=(i.status==="unavailable"?864e5:i.errorStreak>=5?Math.max(e*.5,216e5):e*.5)));await Promise.all(Array.from({length:Math.min(2,a.length)},()=>X(a)));Date.now()-LP>864e5&&(LP=Date.now(),await PR().catch(()=>{}))}finally{RUN--}}
-async function Q(t){const r=await T(t);if(!r)throw new Error("Product not found");return x(r)}async function S(){const t=await chrome.storage.sync.get("checkIntervalMinutes"),r=Math.max(30,Number(t.checkIntervalMinutes)||M.checkIntervalMinutes),e=await chrome.alarms.get(y);(!e||e.periodInMinutes!==r)&&await chrome.alarms.create(y,{delayInMinutes:1,periodInMinutes:r})}function Z(){chrome.alarms.onAlarm.addListener(t=>{t.name===y&&J(),t.name==="ozon-digest"&&DG()})}const RD=E().catch(()=>{});const UNINSTALL_URL="https://forms.yandex.ru/u/6ad331d349af4770feb7c9a3",setUninstall=()=>{try{Promise.resolve(chrome.runtime.setUninstallURL(UNINSTALL_URL)).catch(()=>{})}catch{}};const FRUN=()=>{chrome.storage.local.get("firstRunAt").then(r=>{Number(r.firstRunAt)>0||chrome.storage.local.set({firstRunAt:Date.now()})}).catch(()=>{})};chrome.runtime.onInstalled.addListener(d=>{S(),setUninstall(),FRUN(),AEREG(),d&&d.reason==="install"&&chrome.tabs.create({url:chrome.runtime.getURL("welcome.html")}).catch(()=>{}),d&&d.reason==="update"&&d.previousVersion&&chrome.storage.local.set({previousVersion:d.previousVersion}).catch(()=>{})});chrome.runtime.onStartup.addListener(()=>{S(),setUninstall(),AEREG()});chrome.storage.onChanged.addListener((t,r)=>{r==="sync"&&t.checkIntervalMinutes&&S()});Z();S();SDG();chrome.runtime.onMessage.addListener((t,r,e)=>(tt(t,r).then(e,a=>e({error:a instanceof Error?a.message:"Unknown error"})),!0));async function tt(t,sd){const own=!!(sd&&sd.tab&&CHK.has(sd.tab.id));switch(await RD,t.type){case"GET_PRODUCTS":return p();case"GET_PRODUCT":return h(t.ozonProductId);case"TRACK_PRODUCT":if(!m(t.snapshot))throw new Error("Invalid product data");return $(t.snapshot);case"UNTRACK_PRODUCT":return L(t.id);case"GET_HISTORY":return I(t.productId,t.since);case"GET_SHARED_HISTORY":return SHGET(t.id);case"REFRESH_PRODUCT":return Q(t.id);case"SET_TARGET":{if(t.targetPrice!==void 0&&!s(t.targetPrice))throw new Error("Invalid target price");const r=await T(t.id);if(!r)throw new Error("Product not found");const e={...r,targetPrice:t.targetPrice,targetAlertArmed:t.targetPrice===void 0?void 0:!0,updatedAt:Date.now()};return await LK(async()=>{const c=await T(t.id);if(!c)throw new Error("Product not found");await u({...c,targetPrice:e.targetPrice,targetAlertArmed:e.targetAlertArmed,updatedAt:e.updatedAt})}),await b(r,e),await h(r.ozonProductId)??e}case"PAUSE_PRODUCT":return await WK(t.id,e=>({...e,trackingStatus:t.paused?"paused":"active",updatedAt:Date.now()})),T(t.id);case"REFRESH_ALL":return J(!0).catch(()=>{}),{started:!0};case"GET_STATUS":return{running:RUN>0};case"GET_FOLDERS":return FLs();case"CREATE_FOLDER":return FCreate(t.name);case"RENAME_FOLDER":return FRename(t.id,t.name);case"DELETE_FOLDER":return FDelete(t.id);case"SET_PRODUCT_FOLDER":return FSetProduct(t.id,t.folderId??null);case"GET_INSIGHTS":return IN();case"EXPORT_DATA":return EX();case"IMPORT_DATA":return IM(t.data);case"YM_TRACK":{if(!my(t.snapshot))throw new Error("Invalid product data");const r=await $(t.snapshot);return await WK(r.id,e=>({...e,store:"ym",discountPercent:t.snapshot.discountPercent,priceBadge:t.snapshot.priceBadge,promoCode:t.snapshot.promoCode,promoPercent:t.snapshot.promoPercent})),T(r.id)}case"YM_OBSERVATION":{if(!my(t.snapshot))return;SP(t.snapshot);const r=await h(t.snapshot.ozonProductId);if(!r)return;if(t.snapshot.availability==="unavailable")return own?void 0:UN(r,"out_of_stock");const e=await v(r,t.snapshot.price.value,"page",{title:t.snapshot.title,url:t.snapshot.url,canonicalUrl:t.snapshot.canonicalUrl,imageUrl:t.snapshot.imageUrl,availability:t.snapshot.availability,regularPrice:t.snapshot.regularPrice,discountPercent:t.snapshot.discountPercent,priceBadge:t.snapshot.priceBadge,promoCode:t.snapshot.promoCode,promoPercent:t.snapshot.promoPercent});return await b(r,e).catch(a=>P.error("Target notification failed",a)),e}case"AE_TRACK":{if(!ma(t.snapshot))throw new Error("Invalid product data");const r=await $(t.snapshot);return await WK(r.id,e=>({...e,store:"ae",variantLabel:t.snapshot.variantLabel??void 0})),T(r.id)}case"AE_OBSERVATION":{if(!ma(t.snapshot))return;SP(t.snapshot);const r=await h(t.snapshot.ozonProductId);if(!r)return;const e=await v(r,t.snapshot.price.value,"page",{title:t.snapshot.title,url:t.snapshot.url,canonicalUrl:t.snapshot.canonicalUrl,imageUrl:t.snapshot.imageUrl,availability:t.snapshot.availability,variantLabel:t.snapshot.variantLabel??void 0});return await b(r,e).catch(a=>P.error("Target notification failed",a)),e}case"WB_TRACK":{if(!mw(t.snapshot))throw new Error("Invalid product data");const r=await $(t.snapshot);return await WK(r.id,e=>({...e,store:"wb",walletPrice:t.snapshot.walletPrice})),T(r.id)}case"WB_OBSERVATION":{if(!mw(t.snapshot))return;SP(t.snapshot);const r=await h(t.snapshot.ozonProductId);if(!r)return;if(t.snapshot.availability==="unavailable")return own?void 0:UN(r,"out_of_stock");const e=await v(r,t.snapshot.price.value,"page",{title:t.snapshot.title,url:t.snapshot.url,canonicalUrl:t.snapshot.canonicalUrl,imageUrl:t.snapshot.imageUrl,availability:t.snapshot.availability,walletPrice:t.snapshot.walletPrice});return await b(r,e).catch(a=>P.error("Target notification failed",a)),e}case"PAGE_UNAVAILABLE":{const id=t.ozonProductId;if(typeof id!="string"||!/^(\d{5,20}|wb:\d{5,15}|ym:\d{5,15}|ae:\d{6,20}(?::\d{6,25})?)$/.test(id)||!UREASON.has(t.reason))return;if(id.startsWith("ae:")&&!own){const hit=(await p()).filter(x=>AEI(x.id)===AEI(id)&&(id.split(":").length===3?x.id===id:!0));for(const x of hit)await UN(x,t.reason);return}const r=await h(id);if(!r||own)return;return UN(r,t.reason)}case"PAGE_OBSERVATION":{if(!m(t.snapshot))return;SP(t.snapshot);const r=await h(t.snapshot.ozonProductId);if(!r)return;if(t.snapshot.availability==="unavailable")return own?void 0:UN(r,"out_of_stock");const e=await v(r,t.snapshot.price.value,"page",{title:t.snapshot.title,url:t.snapshot.url,canonicalUrl:t.snapshot.canonicalUrl,imageUrl:t.snapshot.imageUrl,availability:t.snapshot.availability,ozonCardPrice:t.snapshot.ozonCardPrice,regularPrice:t.snapshot.regularPrice});return await b(r,e).catch(a=>P.error("Target notification failed",a)),e}}}
+async function SP(snapshot) {
+  try {
+    if (snapshot?.availability !== "available") return;
+    const keyParts = SHKEY(snapshot.ozonProductId), price = keyParts && SHP(snapshot);
+    if (!keyParts || price === null || !await SHON()) return;
+    const { store, pid } = keyParts, key = `${store}:${pid}`;
+    SHQ = SHQ.then(async () => {
+      if (!await SHON()) return;
+      const { spSent = {} } = await chrome.storage.local.get("spSent");
+      const last = spSent[key], now = Date.now();
+      if (last && last[0] === price && now - last[1] < SH_THROTTLE) return;
+      spSent[key] = [price, now];
+      const keys = Object.keys(spSent);
+      if (keys.length > 1500) for (const expired of keys.sort((a, b) => spSent[a][1] - spSent[b][1]).slice(0, 300)) delete spSent[expired];
+      await chrome.storage.local.set({ spSent });
+      let ok = false;
+      try {
+        if (await SHON()) {
+          const response = await SHFETCH(SH_URL, { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ store, product_id: pid, price }) });
+          ok = response.status < 500;
+        }
+      } catch { /* Retry a failed submission on a later observation. */ }
+      if (!ok) {
+        const current = (await chrome.storage.local.get("spSent")).spSent ?? {};
+        if (last) current[key] = last;
+        else delete current[key];
+        await chrome.storage.local.set({ spSent: current });
+      }
+    }).catch(() => {});
+  } catch { /* Sharing never blocks a local price check. */ }
+}
+async function SHGET(id){try{const k=SHKEY(id);if(!k||!await SHON())return[];const ck=`${k.store}:${k.pid}`,now=Date.now(),{spCache={}}=await chrome.storage.local.get("spCache"),hit=spCache[ck],out=a=>a.map(([timestamp,price])=>({timestamp,price,source:"shared",priceKind:"unknown"}));if(hit&&now-hit.ts<SH_TTL)return out(hit.rows);let rows=null;try{if(!await SHON())return[];const r=await SHFETCH(`${SH_URL}?store=${k.store}&product_id=${encodeURIComponent(k.pid)}`,{method:"GET"});if(r.ok){const j=await r.json();if(Array.isArray(j))rows=j.slice(-1e3).map(x=>[Date.parse(x?.ts),x?.price]).filter(([t,p])=>Number.isFinite(t)&&Number.isInteger(p)&&p>0)}else if(r.status<500)rows=[]}catch{}if(rows===null)return hit?out(hit.rows):[];const cur=(await chrome.storage.local.get("spCache")).spCache??{};cur[ck]={ts:now,rows};const keys=Object.keys(cur);if(keys.length>40)for(const o of keys.sort((a,b)=>cur[a].ts-cur[b].ts).slice(0,keys.length-40))delete cur[o];await chrome.storage.local.set({spCache:cur});return out(rows)}catch{return[]}}
+const UREASON = new Set(["out_of_stock", "removed"]);
+const BLOCK_PAGE = /<title>[^<]*(?:captcha|antibot|доступ ограничен|проверка безопасности)|<form[^>]+checkcaptcha/i;
+const CAPTCHA_URL = /\/(?:showcaptcha|_____tmd_____\/punish)(?:[/?#]|$)/i;
+const renderingRequired = () => new w("rendering_required", "Для проверки товара нужно разрешить фоновые вкладки в настройках");
+const checkBlocked = () => new w("blocked", "Проверка ограничена магазином (капча или ограничение доступа)");
+const temporaryFailure = () => new w("temporary_check_failure", "Временная ошибка проверки: магазин не вернул данные товара");
+const badPrice = () => new w("price_not_found", "Не удалось подтвердить наличие и цену товара");
+const backgroundOnly = async () => (await chrome.storage.sync.get({ useFetch: false })).useFetch !== false;
+async function allowCheckingTab() {
+  if (await backgroundOnly()) throw renderingRequired();
+}
+
+const renderAdapters = {
+  ozon: { type: "GET_PAGE_SNAPSHOT", files: ["assets/content.js"], accepts: m, host: OZ,
+    identity: (url) => OZ.test(url) ? V(url) : null },
+  wb: { type: "GET_WB_SNAPSHOT", files: ["assets/wb-content.js"], accepts: mw, host: WBU,
+    identity: (url) => {
+      const id = WBU.test(url) && new URL(url).pathname.match(/^\/catalog\/(\d{5,15})\/detail\.aspx\/?$/i)?.[1];
+      return id ? `wb:${id}` : null;
+    } },
+  ym: { type: "GET_YM_SNAPSHOT", files: ["assets/ym-parser.js", "assets/ym-content.js"], accepts: my, host: YMU,
+    identity: (url, product) => sameYmProduct(ymLocation(product.canonicalUrl), ymLocation(url)) ? product.ozonProductId : null },
+  ae: { type: "GET_AE_SNAPSHOT", files: ["assets/ae-content.js"], accepts: ma, host: AEU,
+    identity: (url) => {
+      if (!AEU.test(url)) return null;
+      const parsed = new URL(url);
+      const item = parsed.pathname.match(/^\/item\/(\d+)\.html(?:\/|$)/)?.[1];
+      const sku = parsed.searchParams.get("sku_id");
+      return item ? `ae:${item}${sku ? `:${sku}` : ""}` : null;
+    } },
+};
+const marketplace = (product) => product.store || "ozon";
+
+function matchesProduct(product, url) {
+  const store = marketplace(product);
+  return Object.hasOwn(renderAdapters, store) && marketplaceFromUrl(url) === store &&
+    renderAdapters[store].identity(url, product) === product.ozonProductId;
+}
+
+// A shortcut opens a user tab, never an extraction lease. Ignore automatic observations until selected.
+const shortcutKey = (id) => "priceShortcut:" + id;
+const forgetShortcut = (id) => chrome.storage.session.remove(shortcutKey(id));
+chrome.tabs.onActivated.addListener(({ tabId }) => forgetShortcut(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => forgetShortcut(tabId));
+async function openShortcut(id) {
+  const product = await T(id);
+  if (!product || marketplaceOf(product) !== marketplace(product)) throw badPrice();
+  const url = product.url || product.canonicalUrl;
+  if (!matchesProduct(product, url)) throw badPrice();
+  const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+  const tab = await chrome.tabs.create({ windowId: win.id, active: false, url: "about:blank" });
+  try {
+    await chrome.storage.session.set({ [shortcutKey(tab.id)]: true });
+    await chrome.tabs.update(tab.id, { url });
+  } catch (error) {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    throw error;
+  }
+}
+
+function timeout(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(temporaryFailure()), ms);
+  })]).finally(() => clearTimeout(timer));
+}
+
+async function verifyRendered(tabId, assertOwned, product, adapter) {
+  const deadline = Date.now() + 18000;
+  let injected = false;
+  let lastShortage;
+  while (Date.now() < deadline) {
+    assertOwned();
+    const tab = await chrome.tabs.get(tabId);
+    if (CAPTCHA_URL.test(tab.url ?? "")) throw checkBlocked();
+    if (tab.status === "complete" && adapter.host.test(tab.url ?? "")) {
+      if (!matchesProduct(product, tab.url)) throw badPrice();
+      let result;
+      try {
+        result = await timeout(chrome.tabs.sendMessage(tabId, { type: adapter.type }), 1500);
+      } catch {
+        if (!injected) {
+          injected = true;
+          assertOwned();
+          await timeout(chrome.scripting.executeScript({ target: { tabId }, files: adapter.files }), 1500).catch(() => {});
+        }
+      }
+      if (result?.blocked) throw checkBlocked();
+      if (result?.unavailable && UREASON.has(result.reason)) {
+        const expected = product.ozonProductId;
+        if ((result.ozonProductId && result.ozonProductId !== expected) ||
+            adapter.identity(result.canonicalUrl ?? tab.url, product) !== expected) throw badPrice();
+        if (result.reason === lastShortage) return result;
+        lastShortage = result.reason;
+      } else {
+        lastShortage = undefined;
+        if (adapter.accepts(result)) {
+          if (!trackedIdentity(product, result)) throw badPrice();
+          if (product.historyPriceKind === "ozon_card" && result.availability === "available" &&
+              result.ozonCardPrice === undefined) {
+            // A regular-only quote cannot verify the tracked payment price. Allow hydration to finish.
+            await _(500);
+            continue;
+          }
+          return result;
+        }
+      }
+    }
+    await _(500);
+  }
+  throw badPrice();
+}
+
+let offscreenOpening;
+let parserUsers = 0;
+let idleParser;
+const parserContexts = () => chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] });
+// An interrupted worker can leave its parser behind. After startup, active users share one document.
+let offscreenClosing = parserContexts().then((contexts) => {
+  if (contexts.length) return chrome.offscreen.closeDocument();
+}).catch(() => {}).finally(() => { offscreenClosing = undefined; });
+function ensureOffscreenParser() {
+  offscreenOpening ??= (async () => {
+    if (!(await parserContexts()).length) {
+      await chrome.offscreen.createDocument({
+        url: "offscreen.html", reasons: ["DOM_PARSER"], justification: "Parse product pages without opening tabs",
+      });
+    }
+  })().finally(() => { offscreenOpening = undefined; });
+  return offscreenOpening;
+}
+async function parseBackground(type, html, url) {
+  clearTimeout(idleParser);
+  parserUsers++;
+  try {
+    await offscreenClosing;
+    await ensureOffscreenParser();
+    return await timeout(chrome.runtime.sendMessage({ type, html, url }), 5000);
+  } finally {
+    if (--parserUsers === 0) idleParser = setTimeout(() => {
+      offscreenClosing = chrome.offscreen.closeDocument().catch(() => {}).finally(() => { offscreenClosing = undefined; });
+    }, 5000);
+  }
+}
+
+async function fetchProduct(product, store) {
+  if (store !== "ym" && store !== "ozon") throw renderingRequired();
+  let response, html;
+  try {
+    response = await fetch(product.canonicalUrl ?? product.url, {
+      credentials: "include", cache: "no-store", headers: { Accept: "text/html" }, signal: AbortSignal.timeout(8000),
+    });
+    if (response.status === 429) {
+      const header = response.headers.get("Retry-After");
+      const now = Date.now();
+      const retryAt = /^\d+$/.test(header ?? "") ? now + Number(header) * 1000 : Date.parse(header);
+      throw Object.assign(checkBlocked(), { retryAt: Math.max(now + 60000, Number.isFinite(retryAt) ? retryAt : 0) });
+    }
+    if ([401, 403, 498].includes(response.status)) throw checkBlocked();
+    if (!response.ok && response.status !== 404) throw temporaryFailure();
+    html = await response.text();
+  } catch (error) {
+    if (error instanceof w) throw error;
+    // A cross-origin transport error may be specific to the worker. Never retry an explicit refusal.
+    if (!await backgroundOnly()) throw renderingRequired();
+    throw temporaryFailure();
+  }
+  if (CAPTCHA_URL.test(response.url) || BLOCK_PAGE.test(html.slice(0, 32000))) throw checkBlocked();
+  if (renderAdapters[store].identity(response.url, product) !== product.ozonProductId) throw renderingRequired();
+
+  const result = await parseBackground(store === "ym" ? "OFFSCREEN_PARSE_YM" : "OFFSCREEN_PARSE", html, response.url)
+    .catch(() => { throw renderingRequired(); });
+  if (result?.blocked) throw checkBlocked();
+  if (result?.unavailable && result.ozonProductId === product.ozonProductId &&
+      (store === "ozon" || sameYmProduct(ymLocation(product.canonicalUrl), ymLocation(result.canonicalUrl))) &&
+      UREASON.has(result.reason) && (response.ok || result.reason === "removed")) return result;
+  if (response.ok && result?.availability === "available" &&
+      renderAdapters[store].accepts(result) && trackedIdentity(product, result) &&
+      !(store === "ozon" && product.historyPriceKind === "ozon_card" && result.ozonCardPrice === undefined)) return result;
+  throw response.ok ? renderingRequired() : temporaryFailure();
+}
+
+async function readProduct(product, confirming = false) {
+  const store = marketplace(product);
+  const adapter = renderAdapters[store];
+  const url = product.canonicalUrl ?? product.url;
+  if (!matchesProduct(product, url)) throw badPrice();
+  if (store === "ae" && !await chrome.permissions.contains({ origins: AE_HOSTS })) {
+    throw new w("marketplace_permission", "Нет доступа к AliExpress: включите его в настройках расширения");
+  }
+  const { health } = await chrome.storage.local.get("health");
+  if (health?.[store]?.retryAt > Date.now()) throw checkBlocked();
+  const preferRenderer = confirming && !await backgroundOnly();
+  if (!preferRenderer) {
+    try {
+      return await fetchProduct(product, store);
+    } catch (error) {
+      if (!(error instanceof w) || error.code !== "rendering_required") throw error;
+    }
+  }
+  await allowCheckingTab();
+  return withCheckingTab(url, allowCheckingTab,
+    (id, assertOwned) => verifyRendered(id, assertOwned, product, adapter));
+}
+
+async function UN(t,reason){return LK(async()=>{const cur=await T(t.id);if(!cur)return t;const now=Date.now(),n=(cur.unavailableChecks??0)+1,g={...cur,unavailableChecks:n,availabilityReason:UREASON.has(reason)?reason:"out_of_stock",trackingStatus:cur.trackingStatus==="paused"?"paused":"active",lastCheckedAt:now,updatedAt:now,lastError:void 0,lastErrorCode:void 0,errorStreak:0};g.pendingPrice=void 0;if(n>=2){g.status="unavailable";g.unavailableSince=cur.unavailableSince??now;g.availability="unavailable"}await u(g);return g})}
+const checks = new Map();
+function x(product) {
+  let check = checks.get(product.id);
+  if (!check) {
+    check = checkProduct(product).finally(() => checks.delete(product.id));
+    checks.set(product.id, check);
+  }
+  return check;
+}
+
+async function checkProduct(product) {
+  try {
+    let observation = await readProduct(product);
+    if (observation.unavailable || observation.availability === "unavailable") {
+      const updated = await UN(product, observation.reason || "out_of_stock");
+      await HL(product, true).catch(() => {});
+      notifyFolderProduct(updated);
+      return updated;
+    }
+    const save = (snapshot, confirmation) => LK(async () => {
+      const current = await T(product.id);
+      if (current) return savePrice(current, snapshot, "background", confirmation);
+    });
+    let result = await save(observation);
+    if (result?.token) {
+      // Verify using a new navigation or a separate no-store HTTP request, never a repeated page observation.
+      const independent = await readProduct(product, true);
+      if (independent?.availability === "available" && trackedIdentity(product, independent) &&
+          quoteKey(independent) === quoteKey(observation)) {
+        observation = independent;
+        result = await save(independent, result.token);
+      }
+    }
+    if (result?.verified) {
+      publishVerified(observation);
+      if (result.queued) await notifications.flush().catch(reportNotificationError);
+    }
+    await HL(product, true).catch(() => {});
+    if (result?.product) notifyFolderProduct(result.product);
+    return result?.product;
+  } catch (error) {
+    const failure = error instanceof w ? error : new w("temporary_check_failure", "Временная ошибка проверки");
+    // A mode restriction is a per-product status, not a marketplace outage.
+    if (failure.code !== "rendering_required") await HL(product, false, failure.message, failure.code, failure.retryAt).catch(() => {});
+    await recordCheckError(product, failure);
+    throw failure;
+  }
+}
+// Scheduled, all-product and failed-product batches share two paced slots.
+const BATCH_CONCURRENCY = 2;
+const waitingForBatchSlot = [];
+let batchSlots = 0;
+async function withBatchSlot(work) {
+  if (batchSlots < BATCH_CONCURRENCY) batchSlots++;
+  else await new Promise((resolve) => waitingForBatchSlot.push(resolve));
+  try {
+    if (await work()) await _(1000 + Math.random() * 3000);
+  } finally {
+    const next = waitingForBatchSlot.shift();
+    if (next) next();
+    else batchSlots--;
+  }
+}
+async function runCheckQueue(items, check) {
+  async function drain() {
+    while (items.length) {
+      const item = items.shift();
+      const inFlight = checks.get(item.id);
+      if (inFlight) await check(item, inFlight);
+      else await withBatchSlot(() => check(item));
+    }
+  }
+  const results = await Promise.allSettled(Array.from({ length: Math.min(BATCH_CONCURRENCY, items.length) }, drain));
+  const error = results.find((result) => result.status === "rejected");
+  if (error) throw error.reason;
+}
+
+const checkReference = ({ id, createdAt, lastCheckedAt, errorStreak }) => ({
+  id, createdAt: createdAt ?? null, lastCheckedAt: lastCheckedAt ?? null, errorStreak: errorStreak ?? null,
+});
+function sameCheckReference(product, ref) {
+  return product?.id === ref.id && (product.createdAt ?? null) === ref.createdAt &&
+    (product.lastCheckedAt ?? null) === ref.lastCheckedAt && (product.errorStreak ?? null) === ref.errorStreak;
+}
+
+async function retryFailedProduct(ref, inFlight) {
+  let product = await T(ref.id);
+  if (!isTrackingError(product) || !sameCheckReference(product, ref)) return "skipped";
+  const { health } = await chrome.storage.local.get("health");
+  if (health?.[marketplace(product)]?.retryAt > Date.now()) return "limited";
+  // A queued product can change while waiting for the store's status read.
+  product = await T(ref.id);
+  if (!isTrackingError(product) || !sameCheckReference(product, ref)) return "skipped";
+  try {
+    await (inFlight ?? x(product));
+  } catch (error) {
+    if (!isTrackingError(await T(ref.id))) return "skipped";
+    return error.code === "rendering_required" ? "rendering" : "errors";
+  }
+  const current = await T(ref.id);
+  if (!current || current.trackingStatus === "paused") return "skipped";
+  return isTrackingError(current) ? "errors" : "checked";
+}
+
+const retryFailed = createFailedRetry({
+  products: p, queue: runCheckQueue, check: retryFailedProduct, reference: checkReference, serialize: LK,
+  onError: (error) => P.warn("Failed-product retry was interrupted", error),
+});
+
+let RUN = 0;
+let LP = 0;
+async function J(force) {
+  if (RUN) return;
+  RUN++;
+  try {
+    await RD;
+    const settings = await chrome.storage.sync.get({ ...DS, checkIntervalMinutes: 60 });
+    if (!force && settings.globalPause) return;
+    const interval = Math.max(30, Number(settings.checkIntervalMinutes) || 60) * 60000;
+    const now = Date.now();
+    const eligible = (product) => product && product.trackingStatus !== "paused" && (force || !product.lastCheckedAt ||
+      now - product.lastCheckedAt >= (product.status === "unavailable" ? DAYMS :
+        product.errorStreak >= 5 ? Math.max(interval / 2, 216e5) : interval / 2));
+    const items = (await p()).filter(eligible).map(checkReference);
+    await runCheckQueue(items, async (ref, inFlight) => {
+      const product = await T(ref.id);
+      if (!eligible(product) || !sameCheckReference(product, ref)) return false;
+      const { health } = await chrome.storage.local.get("health");
+      if (health?.[marketplace(product)]?.retryAt > Date.now()) return false;
+      await (inFlight ?? x(product)).catch(() => {});
+      return true;
+    });
+    if (Date.now() - LP > DAYMS) { LP = Date.now(); await PR().catch(() => {}); }
+  } finally { RUN--; }
+}
+async function Q(id) {
+  const product = await T(id);
+  if (!product) throw new Error("Product not found");
+  return x(product);
+}
+async function S(){const t=await chrome.storage.sync.get("checkIntervalMinutes"),r=Math.max(30,Number(t.checkIntervalMinutes)||M.checkIntervalMinutes),e=await chrome.alarms.get(y);(!e||e.periodInMinutes!==r)&&await chrome.alarms.create(y,{delayInMinutes:1,periodInMinutes:r})}function resumeFailedRetry() { void RD.then(retryFailed.resume).catch((error) => P.warn("Could not resume failed-product retry", error)); }
+function Z() {
+  chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (name === y) J().catch((error) => P.warn("Scheduled price check failed", error));
+    if (name === "ozon-digest") notifications.digest().catch(reportNotificationError);
+    if (name === FAILED_RETRY_ALARM) resumeFailedRetry();
+  });
+}const RD=E().catch(()=>{});void RD.then(()=>notifications.flush()).catch(reportNotificationError);const UNINSTALL_URL="https://forms.yandex.ru/u/6ad331d349af4770feb7c9a3",setUninstall=()=>{try{Promise.resolve(chrome.runtime.setUninstallURL(UNINSTALL_URL)).catch(()=>{})}catch{}};const FRUN=()=>{chrome.storage.local.get("firstRunAt").then(r=>{Number(r.firstRunAt)>0||chrome.storage.local.set({firstRunAt:Date.now()})}).catch(()=>{})};chrome.runtime.onInstalled.addListener(d=>{S(),setUninstall(),FRUN(),AEREG(),d&&d.reason==="install"&&chrome.tabs.create({url:chrome.runtime.getURL("welcome.html")}).catch(()=>{}),d&&d.reason==="update"&&d.previousVersion&&chrome.storage.local.set({previousVersion:d.previousVersion}).catch(()=>{})});chrome.runtime.onStartup.addListener(()=>{S(),setUninstall(),AEREG()});chrome.storage.onChanged.addListener((t,r)=>{r==="sync"&&t.checkIntervalMinutes&&S()});Z();S();SDG();resumeFailedRetry();chrome.runtime.onMessage.addListener((t,r,e)=>(tt(t,r).then(e,a=>e({error:a instanceof Error?a.message:"Unknown error",...(a?.code?{errorCode:a.code}:{})})),!0));async function tt(t,sd){await Promise.all([RD,checkingTabsReady]);const tabId = sd?.tab?.id;
+if (t.type === "OPEN_PRODUCT_SHORTCUT" && sd.url?.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) return openShortcut(t.id);
+if (tabId && (t.type === "PAGE_UNAVAILABLE" || t.type?.endsWith?.("_OBSERVATION")) &&
+    (await chrome.storage.session.get(shortcutKey(tabId)))[shortcutKey(tabId)]) return;
+const own=ownsCheckingTab(tabId);switch(t.type){case"GET_PRODUCTS":return p();case"GET_PRODUCT":return h(t.ozonProductId);case"TRACK_PRODUCT":if(!m(t.snapshot))throw new Error("Invalid product data");return trackPrice(t.snapshot);case"UNTRACK_PRODUCT":return L(t.id);case"GET_HISTORY":return I(t.productId,t.since);case"GET_SHARED_HISTORY":return SHGET(t.id);case"REFRESH_PRODUCT":return Q(t.id);case"SET_TARGET":return setTarget(t.id,t.targetPrice);case"PAUSE_PRODUCT":return await WK(t.id,e=>({...e,trackingStatus:t.paused?"paused":"active",updatedAt:Date.now()})),T(t.id);case"RETRY_FAILED_PRODUCTS":return retryFailed.start();case"REFRESH_ALL":return J(!0).catch(()=>{}),{started:!0};case"GET_STATUS":return{running:RUN>0};case"GET_FOLDERS":return FLs();case"CREATE_FOLDER":return FCreate(t.name,t.parentId);case"RENAME_FOLDER":return FRename(t.id,t.name);case"DELETE_FOLDER":return FDelete(t.id,t.confirmation);
+case"PREVIEW_FOLDER_DELETE":return previewFolderDelete(t.id);
+case"MOVE_FOLDER":return FMove(t.id,t.parentId);
+case"RESTORE_FOLDER":return FRestore(t.token);
+case"SET_PRODUCT_FOLDER":return FSetProduct(t.id,t.folderId??null);case"GET_INSIGHTS":return IN();
+case "SET_FOLDER_SORT":return setFolderSort(t.id,t.mode);
+case "GET_FOLDER_PRODUCT_UPDATES":return folderProductUpdates(t.ids);
+case"EXPORT_DATA":return EX();case"IMPORT_DATA":return IM(t.data);case "YM_TRACK":
+  if (!my(t.snapshot)) throw new Error("Invalid product data");
+  return trackPrice(t.snapshot, "ym");
+case "YM_OBSERVATION":
+  if (my(t.snapshot)) return observePage(t.snapshot, own);
+  return;
+case "AE_TRACK":
+  if (!ma(t.snapshot)) throw new Error("Invalid product data");
+  return trackPrice(t.snapshot, "ae");
+case "AE_OBSERVATION":
+  if (ma(t.snapshot)) return observePage(t.snapshot, own);
+  return;
+case "WB_TRACK":
+  if (!mw(t.snapshot)) throw new Error("Invalid product data");
+  return trackPrice(t.snapshot, "wb");
+case "WB_OBSERVATION":
+  if (mw(t.snapshot)) return observePage(t.snapshot, own);
+  return;
+case"PAGE_UNAVAILABLE":{const id=t.ozonProductId;if(typeof id!="string"||!/^(\d{5,20}|wb:\d{5,15}|ym:\d{5,15}|ae:\d{6,20}(?::\d{6,25})?)$/.test(id)||!UREASON.has(t.reason))return;if(id.startsWith("ae:")&&!own){const hit=(await p()).filter(x=>AEI(x.id)===AEI(id)&&(id.split(":").length===3?x.id===id:!0));for(const x of hit)await UN(x,t.reason);return}const r=await h(id);if(!r||own)return;
+if (id.startsWith("ym:") && !sameYmProduct(ymLocation(r.canonicalUrl), ymLocation(t.canonicalUrl))) return;
+return UN(r,t.reason)}case "PAGE_OBSERVATION":
+  if (m(t.snapshot)) return observePage(t.snapshot, own);
+  return;
+}}

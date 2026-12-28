@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "2.6",
+  "version": "3.0.1",
+  "minimum_chrome_version": "116",
   "description": "__MSG_extDescription__",
   "icons": {
     "16": "icon16.png",
@@ -65,6 +66,7 @@
         "https://market.yandex.ru/*"
       ],
       "js": [
+        "assets/ym-parser.js",
         "assets/ym-content.js"
       ],
       "run_at": "document_idle"

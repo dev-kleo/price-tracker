@@ -155,8 +155,69 @@ This project is independent and not affiliated with Palert. Feature lists change
 
 - The service worker (`assets/background.js`) schedules checks with `chrome.alarms`, parses pages (fetch or an offscreen document) and stores data in IndexedDB (`products`, `priceHistory`, `folders`).
 - One content script per marketplace reads the live page price.
+- Large price changes are staged until a fresh product-page load confirms the same offer and amount. The tracked price and its history points are saved together.
+- Drop and low-price rules contribute to one price alert. Target and restock alerts retain their own delivery types.
 - The popup is a plain ES-module app (`assets/popup.js`) with no framework. All colors, sizes and timings live in `assets/tokens.css`; motion uses critically damped springs (`assets/motion.js`).
 - Inter is bundled locally (OFL license); no remote code or fonts.
+
+## Background checks
+
+Automatic checking is the default when no preference has been saved. In Settings, **Never open tabs for checks** blocks automatic tab creation across scheduled, manual, bulk and failed-product checks. Existing synced `useFetch: true` stays restricted. Existing `false` stays automatic. An unset preference previously behaved as restricted in 3.0.0. No preference or tracking data is rewritten during upgrade.
+
+When automatic checking needs a page, the extension uses up to two inactive tabs in an existing browser window. It closes them after success, timeout or failure. Selecting a checking tab transfers it to you and cancels that check. A blocked or unverifiable observation leaves the verified price, history and availability intact.
+
+Middle-click a thumbnail to open the product in a new inactive tab. This user action works independently of the checking preference and leaves the product list open where Chrome permits.
+
+**Проверки в версии 3.0.1.** Если выбор не был сохранён, расширение автоматически открывает не более двух неактивных вкладок для проверки и закрывает их после завершения. В версии 3.0.0 без сохранённого выбора вкладки не открывались. Чтобы запретить их, включите «Запретить вкладки для проверок» в настройках. Ранее сохранённый выбор не меняется. При запрете нельзя автоматически проверять Wildberries и AliExpress. Для Ozon и Яндекс Маркета проверка возможна, если ответ сайта содержит достаточно данных. Щелчок средней кнопкой мыши по миниатюре открывает товар в отдельной фоновой вкладке.
+
+| Marketplace | Background-only checking | When inactive tabs are allowed |
+|---|---|---|
+| Ozon | HTTP and offscreen parsing when the page contains verifiable product data, including explicit stock signals. A tracked card price requires a card-price quote. | Uses the same HTTP path first and can render a product page when its HTML is insufficient. |
+| Yandex Market | HTTP and offscreen parsing when the response confirms the tracked card, selected SKU or offer, and its stock or price. | Uses HTTP first and can render the original card or variant when more evidence is needed. |
+| Wildberries | Verification requires a rendered product page. | Reads the rendered page for the tracked product. |
+| AliExpress | Verification requires a rendered product and SKU. | Reads the rendered variant after the user grants AliExpress site access. |
+
+Ozon and Yandex Market checks send HTTP requests with the browser's available credentials. Marketplaces can require cookies or rendering for account-specific offers, and browser cookie settings still apply. A CAPTCHA or rate limit stops the check temporarily. Suspicious prices require a separate HTTP request that bypasses Chrome's cache in background-only mode or a fresh page load when tabs are allowed. The extension keeps an unconfirmed candidate pending.
+
+Open **Errors** and choose **Retry failed products** to check every product in that category, including rows hidden by search or filters. The retry uses the current tab preference and skips products that were removed, paused, or recovered while queued. A marketplace HTTP 429 pauses further targeted retries for that marketplace until the indicated retry time, with a minimum wait of one minute.
+
+Progress and results stay available when you reopen the popup. If Chrome stops the extension worker during a batch, the next worker continues the queued products and counts interrupted attempts separately. Any interrupted product that still has an error can be retried again.
+
+## Marketplace indicators
+
+Product thumbnails show OZ, WB, YM, or AE in the top-right corner. The extension identifies the marketplace using the stored marketplace, product ID, or a supported product URL. Unknown or conflicting identities have no badge. Badge rendering works offline in both themes.
+
+## Savings panel
+
+Turn off **Show 30-day savings** in **Settings → Appearance** to free space in Products. The panel is shown by default when there are savings. The switch is stored in Chrome's synced extension settings and applies to open extension views. Price history and savings calculations continue as usual. JSON backups cover products, price history, and folders, so they leave this appearance preference in Chrome settings.
+
+## Nested folders
+
+The **Folders** tab supports six levels of nesting and up to 100 folders. Expand a branch to browse it, or open a folder to see its direct products and subfolders. Breadcrumbs link back to its parents. Group charts use direct products. Search, All products, Errors, Out of stock, Alerts, and Retry failed products continue to use the whole collection.
+
+Create a top-level folder with **New folder** or use **New subfolder** inside a folder. **Folder actions** lets you rename, move, or delete it. Names are unique among siblings, so different branches can use the same name. The product detail dropdown shows full paths.
+
+Before deletion, the extension shows where the folder's direct products and children will go. They move to the parent or to the root, and products from a deleted root become ungrouped. Products inside surviving subfolders keep their assignments. Moved subfolders with conflicting names get a number suffix. Undo restores the latest deleted folder and the assignments that still match their post-deletion destinations. Price history and notification settings stay intact.
+
+Folder records use an optional `parentId` in the existing IndexedDB store. A missing parent is read as root, so flat folders retain their original IDs and metadata without a database upgrade. Version 3 JSON backups retain the hierarchy. Version 2 backups import as flat folders. Import matches existing folder paths, remaps conflicting IDs, and repairs missing, circular, or over-depth parent links while retaining valid products and prices. Products whose folders cannot be restored remain ungrouped on a fresh profile. Older builds can read the basic v3 records as flat folders and ignore the hierarchy.
+
+## Sorting products in folders
+
+Use **Sort** above a folder’s direct product list. Each named folder has its own choice, including subfolders at all six levels. The folder tree and the collection-wide Products filters keep their existing behavior. The group chart’s product chooser uses the folder’s selected sort when you choose a mode other than Default order. Its search, selection, and chart series keep their scopes.
+
+| Sort option | How products are ordered |
+| --- | --- |
+| Default order | Most recently updated first, as before. |
+| Name: A–Z / Z–A | Language-aware alphabetical order with embedded numbers in numeric order. |
+| Price: low to high / high to low | Current verified tracked price, including the last verified price for an unavailable item. |
+| Largest price decrease / increase | The percentage change shown on product rows. The reference is the latest tracked price at or before 30 days ago, or the earliest retained price if at least one day of history exists. Each mode ranks changes in the selected direction. |
+| Date added: newest / oldest first | The recorded creation date. |
+| Recently / least recently checked | The most recent successful check. |
+| Marketplace | AliExpress, Ozon, Wildberries, then Yandex Market, using the same identity checks as the marketplace badges. |
+
+Price modes order products within currency and tracked quote type. Card and Yandex Pay quotes have their own groups. Pay quotes have no price-change rank because the historical points do not identify their quote type. Missing values and unknown marketplaces go last. Equal values use the stable product ID in either direction. A background check can update the order of an open folder once focus or pointer interaction leaves the product list.
+
+The optional `sortMode` field lives on the folder record. Rename and Move preserve it, and Delete archives it with the folder for Undo. Version 3 JSON backups carry it with the folder. Older backups and invalid sort values use Default order. Import preserves an existing explicit choice when it matches a folder. Manual ordering is a future enhancement that would require storing per-product positions and adding keyboard-accessible move controls.
 
 ## Tests
 
@@ -166,14 +227,34 @@ Dev-only, in `tests/`. They launch a real Chromium with the unpacked extension a
 cd tests && npm install
 node parsers.mjs
 node availability-flow.mjs
+node price-integrity.mjs
+node background-checking.mjs
+node retry-failed.mjs
+node nested-folders.mjs
+node marketplace-badges.mjs
+node savings-panel.mjs
+node folder-sorting.mjs
+node notifications.mjs
 node aliexpress.mjs
 node shared-history.mjs
+node tab-gestures.mjs
+node popup-resize.mjs
 node ui.mjs
 node demo-gif.mjs      # re-records docs/demo.gif with seeded demo data (needs ffmpeg)
 node readme-shots.mjs  # re-records the welcome and Settings screenshots
 ```
 
-Ozon serves an anti-bot challenge to automated clients, so its fixtures are synthetic; Wildberries and Yandex Market fixtures are saved real pages.
+The tests use saved and synthetic marketplace responses.
+
+### Notification delivery
+
+The worker saves alert events with the verified price commit and uses the same event ID for each delivery attempt. Unclaimed alerts resume on worker startup. The worker marks an alert as attempted before calling Chrome. A failure or interruption after that mark can leave an alert undelivered, and the worker skips a second attempt because Chrome and IndexedDB cannot commit together.
+
+The digest queue keeps up to 100 entries. Notification records are retained for 30 days, up to 1,000 entries per profile. Existing queued digest entries migrate into the same queue during the upgrade.
+
+### Recovering earlier price history
+
+Older history points contain the price, timestamp, price kind, and a general source label. Those fields cannot distinguish an extraction error from a genuine sale or increase. A separate recovery tool could preserve an untouched export and mark individual points excluded in a working copy after user review against evidence for the same product, variant, date, and price kind. It could then recompute statistics from that copy and let users restore excluded points.
 
 ## Contributing
 
