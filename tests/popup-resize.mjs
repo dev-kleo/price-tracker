@@ -177,6 +177,10 @@ try {
   check("detail chart redraws to the new width while keeping its height", narrow.width === narrow.host &&
     wide.height === narrow.height, { narrow, wide });
   await photo("after-product-chart");
+  // The chart can resize while the detail screen is still sliding in. A CDP
+  // click uses fixed coordinates, so wait until Back stops moving first.
+  await until(() => popup.evaluate(`document.querySelector(".detail")?.style.transform`),
+    (transform) => transform === "", "detail entrance to finish");
   const rootTransform = await popup.evaluate(`getComputedStyle(document.querySelector(".screen.root")).transform`);
   await popup.click(".detail .back");
   await until(() => popup.evaluate(`getComputedStyle(document.querySelector(".screen.root")).transform`),

@@ -9,7 +9,7 @@
   // Checked on live aliexpress.ru product pages (Oct 2026).
   const SEL = {
     price: '[data-testid="HazeProductPrice"], [class*="HazeProductPrice__wrap"]',                       // attribute holds the displayed price as plain digits, e.g. "133735"
-    priceText: '[class*="SnowPrice__mainM"]',                // visible main price ("133 735 ₽"); fallback when the attribute is missing
+    priceText: '[class*="SnowPrice__mainM"]',                // visible main price ("133 735 ₽"); required to establish currency
     title: "h1",
     skuProp: 'div[class*="SkuPropertyItem__skuProp"]',       // one block per variant property
     skuPropName: '[class*="propNameWrap"]',                  // "Цвет: Black For Type C" (name and the selected value)
@@ -81,9 +81,9 @@
       const attribute = asNumber(el.getAttribute("data-unformatted-price"));
       const visible = el.querySelector(SEL.priceText)?.textContent?.trim().match(/^(.+?)\s*₽$/)?.[1];
       const displayed = asNumber(visible);
-      if (attribute !== null && displayed !== null && attribute !== displayed) return null;
-      const amount = attribute ?? displayed;
-      if (amount !== null) amounts.add(amount);
+      // A raw amount has no currency. Wait for the selected offer's ruble label.
+      if (displayed === null || (attribute !== null && attribute !== displayed)) return null;
+      amounts.add(displayed);
     }
     const price = amounts.size === 1 ? [...amounts][0] : null;
     const title = (document.querySelector(SEL.title)?.textContent ?? "").trim();

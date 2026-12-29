@@ -41,7 +41,26 @@ function ozonOffers(doc, url) {
   }
   return offers;
 }
-const P=e=>typeof e=="number"&&Number.isFinite(e)&&e>1&&e<1e8;function d(e){const t=e.replace(/[\u00a0\u2000-\u200b\u202f\u2060]/g," ").replace(/(?:₽|руб\.?)$/i,"").trim();if(!/^\d{1,3}(?:[ .]\d{3})*(?:,\d{1,2})?$|^\d+(?:,\d{1,2})?$/.test(t))return null;const n=Number(t.replace(/[ .]/g,"").replace(",","."));return P(n)?Math.round(n):null}const w=String.raw`(\d{1,3}(?:[ \u00a0\u2000-\u200b\u202f]\d{3})+|\d+)\s*(?:₽|руб\.?)`;function x(e,t){const n=[new RegExp(`${w}[^₽0-9]{0,50}${t}`,"iu"),new RegExp(`${t}[^₽0-9]{0,50}${w}`,"iu")];for(const r of n){const o=r.exec(e)?.[1];if(o){const i=d(`${o} ₽`);if(i)return i}}}function R2(e){const r=new RegExp(w+String.raw`\s*`+w+String.raw`[^₽0-9]{0,20}с\s+другими\s+банками`,"iu").exec(e);return r?d(`${r[1]} ₽`)??void 0:void 0}function O(e){return{ozonCardPrice:x(e,String.raw`с\s+Ozon\s+Карт(?:ой|а|ы)`)??x(e,String.raw`с\s+банками`),regularPrice:x(e,String.raw`без\s+Ozon\s+Карт(?:ы|ой)`)??R2(e)??x(e,String.raw`с\s+другими\s+банками`)}}function $(e){const t=e.match(/rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)/i);if(!t)return!1;const n=Number(t[1]),r=Number(t[2]),c=Number(t[3]);return r>=100&&r>n*1.25&&r>c*1.15}function I(e){const t=Array.from(e.querySelectorAll("*")).map(r=>{const c=(r.innerText||r.textContent||"").trim();if(c.length>24)return null;const o=d(c);if(!o)return null;const i=getComputedStyle(r);return{value:o,green:$(i.color),struck:i.textDecorationLine.includes("line-through")}}).filter(r=>r!==null),n=t.find(r=>r.green&&!r.struck)?.value;if(n!==void 0){const r=t.filter(c=>!c.struck&&c.value>n).map(c=>c.value).sort((c,o)=>c-o)[0];return{ozonCardPrice:n,regularPrice:r}}return{}}
+const P=e=>typeof e=="number"&&Number.isFinite(e)&&e>1&&e<1e8;function d(e){const t=e.replace(/[\u00a0\u2000-\u200b\u202f\u2060]/g," ").replace(/(?:₽|руб\.?)$/i,"").trim();if(!/^\d{1,3}(?:[ .]\d{3})*(?:,\d{1,2})?$|^\d+(?:,\d{1,2})?$/.test(t))return null;const n=Number(t.replace(/[ .]/g,"").replace(",","."));return P(n)?Math.round(n):null}const w=String.raw`(\d{1,3}(?:[ \u00a0\u2000-\u200b\u202f]\d{3})+|\d+)\s*(?:₽|руб\.?)`;function x(e,t){const n=[new RegExp(`${w}[^₽0-9]{0,50}${t}`,"iu"),new RegExp(`${t}[^₽0-9]{0,50}${w}`,"iu")];for(const r of n){const o=r.exec(e)?.[1];if(o){const i=d(`${o} ₽`);if(i)return i}}}function R2(e){const r=new RegExp(w+String.raw`\s*`+w+String.raw`[^₽0-9]{0,20}с\s+другими\s+банками`,"iu").exec(e);return r?d(`${r[1]} ₽`)??void 0:void 0}function O(e){return{ozonCardPrice:x(e,String.raw`с\s+Ozon\s+Карт(?:ой|а|ы)`)??x(e,String.raw`с\s+банками`),regularPrice:x(e,String.raw`без\s+Ozon\s+Карт(?:ы|ой)`)??R2(e)??x(e,String.raw`с\s+другими\s+банками`)}}function $(e){const t=e.match(/rgba?\((\d+)[, ]+(\d+)[, ]+(\d+)/i);if(!t)return!1;const n=Number(t[1]),r=Number(t[2]),c=Number(t[3]);return r>=100&&r>n*1.25&&r>c*1.15}
+// A green number alone may be a discount, bonus or non-RUB price.
+function styledOzonPrices(widget) {
+  const prices = [];
+  for (const element of widget.querySelectorAll("*")) {
+    if (element.closest('s, del, strike, [hidden], [aria-hidden="true"]') || !element.getClientRects().length) continue;
+    const label = element.innerText?.trim() ?? "";
+    if (label.length > 24 || !/(?:₽|руб\.?)$/i.test(label)) continue;
+    const value = d(label);
+    if (!value) continue;
+    const style = getComputedStyle(element);
+    if (style.visibility !== "hidden" && !style.textDecorationLine.includes("line-through")) {
+      prices.push({ value, green: $(style.color) });
+    }
+  }
+  const card = prices.find((price) => price.green)?.value;
+  if (!card) return {};
+  const higher = prices.filter((price) => price.value > card).map((price) => price.value);
+  return { ozonCardPrice: card, regularPrice: higher.sort((a, b) => a - b)[0] };
+}
 function ozonPriceWidgets(doc, id) {
   return [...doc.querySelectorAll(OZ_PRICE)].filter((widget) => {
     if (!/^web(?:Product)?Price(?:V[0-9]+)?$/.test(widget.dataset.widget)) return false;
@@ -79,7 +98,7 @@ function N(doc, id) {
   for (const widget of ozonPriceWidgets(doc, id)) {
     const clean = cleanOzonPrice(widget);
     const labelled = O(clean.textContent);
-    const styled = doc.defaultView && !OZ_NON_PRICE.test(widget.textContent) && !widget.querySelector(TILE_SEL) ? I(widget) : {};
+    const styled = doc.defaultView && !OZ_NON_PRICE.test(widget.textContent) && !widget.querySelector(TILE_SEL) ? styledOzonPrices(widget) : {};
     const ozonCardPrice = labelled.ozonCardPrice ?? styled.ozonCardPrice;
     const regularPrice = labelled.regularPrice ?? styled.regularPrice;
     if (ozonCardPrice !== undefined || regularPrice !== undefined) return { ozonCardPrice, regularPrice };

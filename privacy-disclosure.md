@@ -1,47 +1,38 @@
-# Privacy disclosures for v3.0.1 (shared price history)
+# 3.0.1 privacy policy and submission checklist
 
-This is a drafting aid, not legal advice. Check every statement against how your server really behaves, especially logging and retention.
+**Publisher action required before release.** This is a draft. The client cannot verify cloud logs, storage location, retention or deletion procedures. Replace the current public landing-page link with a direct working policy link. Fill in the outstanding operational facts below and publish the policy in both languages before certifying.
 
-## What the extension now sends
+## Privacy policy draft · English
 
-Only when the user has turned on "Делиться ценами" ("Share prices") (off by default; asked on the welcome page, once in the popup for existing users, and in Settings):
+Price Tracker reads supported product pages to identify the product and selected offer, show prices and availability, build charts and send alerts. It stores product URLs, names, images or image links, price records, alert state and folders in your Chrome profile. Saved data can persist until you remove it or uninstall the extension. Exported backups remain wherever you save them. Chrome may sync preferences, including your sharing choice, between browsers. Marketplace checks request product pages and can use your existing marketplace session. Loading thumbnails contacts image hosts. The extension does not request access to the browser’s general history or cookie database.
 
-- `store`: one of `ozon`, `wb`, `ym`, `ali`
-- `product_id`: the marketplace product id (for AliExpress `item-sku`)
-- `price`: a whole number of rubles, the public price (not the Ozon card price, not the Yandex Pay price)
+The review link opens the Chrome Web Store. Telegram and VK sharing links share the extension listing. Chrome may open a fixed Yandex Forms feedback link on uninstall. These external sites receive normal browser requests and any information you enter there.
 
-When: a product page or background check provides a verified in-stock public quote; at most once per product per 6 hours per browser, or at once when the price changed. A second request reads the shared history of a product when its chart is opened (`store` and `product_id` only, cached 3 hours).
+**Optional shared charts.** Sharing is off by default. If you enable Share prices during onboarding or in Settings, verified public prices from pages you open and from background checks can be added to shared history visible to other users. Our Yandex Cloud function receives the marketplace, product identifier (which may identify an AliExpress variant) and price in rubles. To retrieve a shared chart, the extension sends the marketplace and product identifier. This can reveal products you view or track. Shared-history requests omit cookies and referrers and do not include your account, the page URL, the title or a copy of your list. The service can see your IP address and request time.
 
-Omitted from shared-history requests: user id, account, cookies (`credentials: "omit"`), referrer, page URLs, titles, images, the tracked list, folders, settings.
+Disable Share prices in Settings to stop new shared-history requests. A pending request may finish. This does not erase prior contributions. The browser reuses cached chart data for up to three hours. Expiration for reuse does not guarantee deletion.
 
-What the server unavoidably sees: the IP address and request time of every request. The policy states that the IP address is received but not stored.
+## Проект политики конфиденциальности · Русский
 
-## Chrome Web Store: Privacy practices tab
+Расширение считывает сведения со страниц поддерживаемых магазинов, чтобы определить товар и выбранный вариант, показать цену и наличие, построить графики и отправить уведомления. Адреса и названия товаров, изображения или ссылки на них, история цен, данные уведомлений и папки сохраняются в профиле Chrome до удаления данных или расширения. Резервные копии остаются там, где вы их сохранили. Chrome может синхронизировать настройки, включая согласие на обмен ценами. При проверке расширение обращается к магазину и может использовать текущую сессию. Загрузка миниатюр требует обращения к сайтам с изображениями. Расширение не запрашивает доступ ко всей истории браузера или базе файлов cookie.
 
-1. **Single purpose:** "Track prices of products on Ozon, Wildberries, Yandex Market and AliExpress, show price history and alert the user when a price drops."
-2. **Permission justifications:** alarms, notifications, storage, scripting, and offscreen, plus required host access to Ozon, Wildberries, and Yandex Market for product extraction. AliExpress access is optional and requested only after the user enables it. No host permission was added for the shared-history API because it answers with open CORS. The justification for `storage` should also say it stores the sharing choice and a small cache of shared history.
-3. **Remote code:** No.
-4. **Data collection:** tick **Web history**. Product ids of pages the user opens (including background checks while sharing is on) are the closest category. Tick **Website content** only if you consider the price to be page content. If in doubt, tick both. Do not tick personally identifiable information, health, financial, authentication, personal communications, location or user activity data, unless you add logging that would qualify.
-5. **Certify all three statements:** the data is not sold to third parties, not used or transferred for purposes unrelated to the single purpose, and not used for creditworthiness or lending.
-6. **Privacy policy URL:** must be public and must contain the text below. The listing's "does not collect data" wording, if any, has to be removed.
+Ссылка для отзыва открывает Chrome Web Store. Ссылки Telegram и VK позволяют поделиться страницей расширения. После удаления Chrome может открыть форму обратной связи на Яндекс Формах. Эти сайты получают обычные запросы браузера и сведения, которые вы сами укажете.
 
-## Privacy policy text to add (Russian)
+**Общая история цен** выключена по умолчанию. Если включить «Делиться ценами» при первом запуске или в настройках, подтверждённые публичные цены с открытых страниц и при фоновых проверках могут стать частью общей истории, доступной другим пользователям. Наша функция в Yandex Cloud получает название магазина, ID товара (в том числе варианта AliExpress) и цену в рублях. Для запроса общего графика передаются магазин и ID товара. По этим данным можно определить, какие товары вы просматриваете или отслеживаете. Запросы к сервису общей истории не содержат cookie, адреса исходной страницы, данных аккаунта, названия товара или копии списка. Сервис видит IP-адрес и время запроса.
 
-> **Делиться ценами (по желанию).** По умолчанию расширение ничего не отправляет на наш сервер. Если вы включили «Делиться ценами» (на приветственной странице или в Настройках), расширение, после подтверждения цены при фоновой проверке или при открытии страницы товара Ozon, Wildberries, Яндекс Маркета или AliExpress, отправляет на сервер, которым управляет разработчик, три значения: магазин (ozon, wb, ym, ali), идентификатор товара и цену в рублях. Время записи добавляет сервер. Также расширение запрашивает с сервера историю цены этого товара для графика. Мы используем эти данные, чтобы показывать историю цен, собранную другими пользователями, и улучшать отслеживание цен. Мы не продаём их и не используем для рекламы.
->
-> Расширение не отправляет ваш список товаров, адреса страниц, названия, аккаунт, имя, историю браузера, cookie и другие личные данные. Идентификатора пользователя нет. Сервер, как любой веб-сервис, получает IP-адрес и время каждого запроса, но не сохраняет IP-адрес. Данные хранятся в Yandex Cloud (YDB), Россия. Записи о ценах хранятся без ограничения срока, пока работает сервис; они не содержат личных данных.
->
-> Вы можете отключить передачу в любой момент в Настройках (переключатель «Делиться ценами»). Новые запросы прекращаются. Уже начатый запрос может завершиться. Отправленные ранее значения цен не содержат сведений о вас и не могут быть привязаны к вам, поэтому удалить их по отдельности нельзя. Разработчик: Abhishek Dey (независимый разработчик), deyintelligence.com. По вопросам о конфиденциальности: coding.cleo@gmail.com.
+Отключите «Делиться ценами» в настройках, чтобы прекратить новые запросы. Начатый запрос может завершиться. Ранее переданные записи при этом не удаляются. Сохранённые в браузере данные общего графика могут использоваться повторно до трёх часов. Истечение этого срока не гарантирует удаление данных.
 
-## Same text in English
+## Privacy Practices dashboard
 
-> **Share prices (optional).** By default the extension sends nothing to our server. If you turn on "Share prices" (on the welcome page or in Settings), after a verified background check or a product page visit on Ozon, Wildberries, Yandex Market or AliExpress, the extension sends three values to a server operated by the developer: the store (ozon, wb, ym, ali), the product identifier and the price in rubles. The server adds the time of the record. The extension also requests the shared price history of that product to draw the chart. We use this data to show price history collected from other users and to improve price tracking. We do not sell it and do not use it for advertising.
->
-> The extension does not send your tracked list, page addresses, titles, account, name, browsing history, cookies or any other personal data. There is no user identifier. Like any web service the server receives the IP address and the time of each request, but it does not store the IP address. Data is stored in Yandex Cloud (YDB), Russia. Price records are kept without a time limit while the service runs; they contain no personal data.
->
-> You can turn sharing off at any time in Settings (the "Share prices" switch). New requests stop. A request already in progress may finish. Prices shared earlier contain nothing about you and cannot be linked to you, so they cannot be deleted individually. Developer: Abhishek Dey (independent developer), deyintelligence.com. Privacy questions: coding.cleo@gmail.com.
+- [ ] Replace both descriptions using [store-description.md](store-description.md). Remove any fifth marketplace claim from copy and artwork. Describe automatic checks and optional shared history prominently.
+- [ ] Single purpose — “Track selected products on Ozon, Wildberries, Yandex Market and AliExpress.ru, show price history and notify users of price and availability changes.”
+- [ ] Justify `alarms` for scheduled checks, `notifications` for alerts, `storage` for preferences, consent, checking state and chart cache, `scripting` for product extraction on authorized pages, and `offscreen` for parsing marketplace HTML without a visible tab.
+- [ ] Host justification — “Read product identity, selected offer, price and availability on Ozon, Wildberries and Yandex Market. AliExpress.ru access is optional and requested when the user enables it.” No remote executable code.
+- [ ] Replace the no-collection declaration. Select **Web history** for product identifiers revealing viewed or checked items and **Website content** for prices. Verify any additional categories for IP logs, identifiers or derived location with the operator before submitting. State the sole purpose of the contribution service is shared product price history.
+- [ ] Confirm the operator, hosting and subprocessors, IP and request logging, quote and backup retention periods, access, deletion process and privacy contact. Add those facts to both policy texts. Check the public URL without signing in.
+- [ ] Verify and certify no sale or transfers outside permitted cases, no unrelated use and no credit decisions. Only after confirmation, publish on the homepage or one click away per the [User Data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq) “Price Tracker’s use and transfer of user data comply with the Chrome Web Store User Data Policy, including the Limited Use requirements.” Include the Russian equivalent “Использование и передача данных пользователей в Price Tracker соответствуют правилам Chrome Web Store в отношении данных пользователей, включая требования об ограниченном использовании.”
+- [ ] Recheck Google’s [disclosure rules](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements), [Limited Use](https://developer.chrome.com/docs/webstore/program-policies/limited-use), [permissions](https://developer.chrome.com/docs/webstore/program-policies/permissions) and [Privacy Practices dashboard](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy). Confirm any additional consent or disclosure obligations for existing users.
 
-## To keep in mind
+## Technical evidence
 
-- The logging, retention and contact lines are filled from the developer's facts (IP not stored; records kept without a time limit; contact coding.cleo@gmail.com). Re-check them if the server changes.
-- Data quality: Ozon and Wildberries prices differ by region and delivery point. One shared series per product mixes them, and the API's 30%-300% guard only rejects extreme values. If this matters, consider region in a future API version.
+See `assets/background.js` functions SHON, SHKEY, SHP, SHFETCH and SHGET. Destination is `https://functions.yandexcloud.net/d4er8jpm5j2k2ugmb2e5`. POST fields are `store`, `product_id`, `price`. GET uses `store` and `product_id`. An unchanged contribution has a six-hour throttle. Ozon Card and Yandex Pay prices are excluded. Server logs and database retention cannot be inferred from these client settings.

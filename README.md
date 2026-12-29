@@ -74,14 +74,14 @@ It works on four marketplaces:
 
 ## Privacy
 
-- Your tracked products, folders, history and settings stay in your browser.
-- "Share prices" is off until you turn it on (welcome page or Settings). When on, after a product page visit or a background check confirms an in-stock public price, the extension sends only three values: the store, product ID and price. No account, page addresses or personal data. The server receives your IP address but does not store it.
-- The shared data is stored in Yandex Cloud (YDB), Russia. It is not sold and not used for ads. Turning the switch off stops new requests; a request already in progress may finish.
+- Chrome stores tracked products, folders and price history in the extension profile. Chrome can sync settings, including sharing consent, across signed-in profiles. Marketplace checks request product pages and may use your marketplace session. Loading thumbnails contacts image hosts.
+- **Share prices** is off until you opt in on the welcome page or in Settings. For shared history, the extension can send the marketplace, product ID (including a supported variant) and verified public RUB price to a Yandex Cloud function after a page visit or background check. Looking up shared history sends the marketplace and product ID. These requests omit cookies and referrers. The service can see your IP address and request time.
+- Turn sharing off in Settings to stop new requests. A pending request may finish. Turning it off does not delete previous contributions. See the [data flow and publisher checklist](privacy-disclosure.md).
 - Permissions: `alarms`, `notifications`, `storage`, `scripting`, and `offscreen`, plus required access to Ozon, Wildberries, and Yandex Market pages for product extraction. AliExpress page access is optional and requested only on your action.
 
 ## Background checks
 
-Automatic checks use direct marketplace requests where supported. If a response cannot verify a price, the extension may use an inactive extension-owned tab to render the page. Turn on **Never open tabs for checks** in Settings to prohibit that fallback; when rendering is needed, the check reports that it could not verify a price and keeps the last verified price and history unchanged.
+Automatic checks try direct requests on Ozon and Yandex Market. Wildberries and AliExpress require rendered tabs. With no saved choice, 3.0.1 allows inactive tabs by default. Existing explicit restrictions are preserved. If a response cannot verify a price, the extension may use an inactive extension-owned tab to render the page. Turn on **Never open tabs for checks** in Settings to prohibit that fallback; when rendering is needed, the check reports that it could not verify a price and keeps the last verified price and history unchanged.
 
 ## FAQ
 
@@ -153,6 +153,12 @@ This project is independent and not affiliated with Palert. Feature lists change
 - AliExpress: у каждого варианта товара своя история цены
 - «Делиться ценами» (по желанию, выключено по умолчанию): график показывает историю, собранную другими пользователями
 - Светлая и тёмная тема, русский и английский язык, кнопка EN / RU в шапке
+
+### Проверки и обмен ценами
+
+Для проверки Wildberries и AliExpress нужны фоновые вкладки. На Ozon и Яндекс Маркете расширение сначала пробует получить данные без вкладки. В версии 3.0.1 при отсутствии сохранённого выбора разрешены неактивные вкладки. В настройках можно включить «Запретить вкладки для проверок».
+
+Обмен ценами выключен по умолчанию. Если включить «Делиться ценами», после проверки на странице или в фоне расширение может передать в Yandex Cloud название магазина, ID товара и подтверждённую публичную цену в рублях. Для получения общей истории передаются магазин и ID товара. Настройки могут синхронизироваться через Chrome. Отключение обмена прекращает новые запросы, но не удаляет ранее отправленные данные.
 
 ## How it works
 
@@ -231,6 +237,10 @@ cd tests && npm install
 node parsers.mjs
 node availability-flow.mjs
 node price-integrity.mjs
+node currency-integrity.mjs
+node privacy-copy.mjs
+node rate-logic.mjs
+node hotfix.mjs
 node background-checking.mjs
 node retry-failed.mjs
 node nested-folders.mjs

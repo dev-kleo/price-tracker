@@ -4,6 +4,7 @@
 
 - Если вы не сохраняли настройку проверки, расширение теперь при необходимости открывает неактивные вкладки. В версии 3.0.0 они по умолчанию не открывались. Чтобы сохранить такое поведение, включите «Запретить вкладки для проверок» в настройках. Ранее сохранённый выбор не меняется. Для проверки Wildberries и AliExpress нужны вкладки. Ozon и Яндекс Маркет часто можно проверить без них.
 - Обновили распознавание цен на Ozon и поиск цены нужного товара на Wildberries. Если проверка не удалась, сохраняются последняя подтверждённая цена, статус наличия и история.
+- На AliExpress и при распознавании цены по цвету на Ozon расширение проверяет обозначение рубля, чтобы не записать сумму в другой валюте.
 - Нажмите средней кнопкой мыши на миниатюру, чтобы открыть товар в новой фоновой вкладке и остаться в списке.
 - Текст согласия на обмен ценами уточнён: обмен выключен до явного включения; при включённом обмене публичная подтверждённая цена может отправляться также после фоновой проверки.
 
@@ -11,8 +12,9 @@
 
 ### English
 
-- When no checking preference was saved, the extension may now open inactive tabs when page rendering is needed. In 3.0.0, tabs were not opened by default. To keep that behavior, enable **Never open tabs for checks** in Settings; a previously saved choice is preserved. Wildberries and AliExpress checks require rendering more often, while Ozon and Yandex Market can often be checked without a tab.
+- When no checking preference was saved, the extension may now open inactive tabs when page rendering is needed. In 3.0.0, tabs were not opened by default. To keep that behavior, enable **Never open tabs for checks** in Settings; a previously saved choice is preserved. Wildberries and AliExpress checks require rendered tabs, while Ozon and Yandex Market can often be checked without a tab.
 - Ozon price recognition and Wildberries product-price matching were updated. If a check fails, the last verified price, availability state, and history are preserved.
+- AliExpress prices and the Ozon color-based price fallback now require a ruble label to avoid saving foreign amounts as rubles.
 - Middle-click a product thumbnail to open exactly one inactive marketplace tab and keep the product list open.
 - The price-sharing consent text now clarifies that sharing stays off until explicitly enabled and, when enabled, a verified public price may also be shared after a background check.
 
