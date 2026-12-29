@@ -75,9 +75,13 @@ It works on four marketplaces:
 ## Privacy
 
 - Your tracked products, folders, history and settings stay in your browser.
-- "Share prices" is off until you turn it on (welcome page or Settings). When on, the extension sends only three values from a product page you open: the store, the product ID and the price. No account, no page addresses, no personal data. The server receives your IP address but does not store it.
-- The shared data is stored in Yandex Cloud (YDB), Russia. It is not sold and not used for ads. Turning the switch off stops all sending.
-- Permissions: `alarms`, `notifications`, `storage`, `scripting`, `offscreen`. AliExpress access is an optional permission requested only on your action.
+- "Share prices" is off until you turn it on (welcome page or Settings). When on, after a product page visit or a background check confirms an in-stock public price, the extension sends only three values: the store, product ID and price. No account, page addresses or personal data. The server receives your IP address but does not store it.
+- The shared data is stored in Yandex Cloud (YDB), Russia. It is not sold and not used for ads. Turning the switch off stops new requests; a request already in progress may finish.
+- Permissions: `alarms`, `notifications`, `storage`, `scripting`, and `offscreen`, plus required access to Ozon, Wildberries, and Yandex Market pages for product extraction. AliExpress page access is optional and requested only on your action.
+
+## Background checks
+
+Automatic checks use direct marketplace requests where supported. If a response cannot verify a price, the extension may use an inactive extension-owned tab to render the page. Turn on **Never open tabs for checks** in Settings to prohibit that fallback; when rendering is needed, the check reports that it could not verify a price and keeps the last verified price and history unchanged.
 
 ## FAQ
 
@@ -105,9 +109,9 @@ Yes, the extension is free.
 
 Google Chrome. Other Chromium browsers that can install Chrome extensions, such as Edge and Yandex Browser, may also work.
 
-## Palert alternative: how this extension compares
+## Palert alternative
 
-[Palert](https://palert.ru) is another free Chrome extension for tracking marketplace prices. If you are comparing the two, here is what each one offers, based on their public store descriptions.
+[Palert](https://palert.ru) is another free Chrome extension for tracking marketplace prices. This extension focuses on organizing the products you follow and comparing them on one chart.
 
 | | This extension | Palert |
 |---|---|---|
@@ -116,7 +120,6 @@ Google Chrome. Other Chromium browsers that can install Chrome extensions, such 
 | Wildberries | Yes | Yes |
 | Yandex Market | Yes | Yes |
 | AliExpress Russia | Yes (optional) | Not mentioned in the store listing |
-| Lamoda | No | Yes |
 | Price history chart | Yes | Yes |
 | Stock level dynamics | No | Yes, where the marketplace shares the data |
 | Similar products search | No | Yes |
@@ -124,7 +127,7 @@ Google Chrome. Other Chromium browsers that can install Chrome extensions, such 
 | Group charts comparing several products | Yes | Not mentioned in the store listing |
 | Regular price toggle | Yes | Not mentioned in the store listing |
 
-Palert is a good fit if you want stock levels, analogue search or Lamoda coverage. This extension is built around organizing the products you follow and comparing them on one chart. Both are free, so you can install both and keep the one you prefer.
+Both are free, so you can compare their current feature lists and choose the one that fits your needs.
 
 This project is independent and not affiliated with Palert. Feature lists change, so check each store page for current details.
 

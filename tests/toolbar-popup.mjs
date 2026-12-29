@@ -1,7 +1,7 @@
 import { sleep } from "./lib.mjs";
 
-export async function until(get, test, label) {
-  const end = Date.now() + 5000;
+export async function until(get, test, label, timeout = 5000) {
+  const end = Date.now() + timeout;
   do {
     const value = await get();
     if (test(value)) return value;
@@ -13,7 +13,11 @@ export async function until(get, test, label) {
 export async function actionPopup(env, tab, windowId) {
   const outer = await env.ctx.newCDPSession(tab);
   await tab.bringToFront();
-  const views = await env.sw.evaluate(async (id) => {
+  await env.rpc("GET_STATUS");
+  const workerUrl = `chrome-extension://${env.extId}/assets/background.js`;
+  const worker = await until(() => env.ctx.serviceWorkers().find((candidate) => candidate.url() === workerUrl),
+    Boolean, "active extension service worker");
+  const views = await worker.evaluate(async (id) => {
     await chrome.action.openPopup(id === undefined ? undefined : { windowId: id });
     return chrome.runtime.getContexts({ contextTypes: ["POPUP"] });
   }, windowId);

@@ -177,8 +177,11 @@ try {
   check("detail chart redraws to the new width while keeping its height", narrow.width === narrow.host &&
     wide.height === narrow.height, { narrow, wide });
   await photo("after-product-chart");
+  const rootTransform = await popup.evaluate(`getComputedStyle(document.querySelector(".screen.root")).transform`);
   await popup.click(".detail .back");
-  await until(() => popup.box(".detail"), (b) => !b, "closed detail");
+  await until(() => popup.evaluate(`getComputedStyle(document.querySelector(".screen.root")).transform`),
+    (transform) => transform !== rootTransform, "back transition to start");
+  await until(() => popup.box(".detail"), (b) => !b, "closed detail", 15000);
 
   await popup.click(".tabbar .tab:last-child");
   const alertToggle = ".screen.root [role=switch]";

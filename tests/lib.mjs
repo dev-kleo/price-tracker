@@ -111,17 +111,33 @@ export async function launch({ headless = true, grantAe = false, reuse = null, v
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
   const rules = [...Object.keys(hostToSite), "functions.yandexcloud.net"].map((h) => `MAP ${h} 127.0.0.1:${port}`).join(",");
-  const ctx = await chromium.launchPersistentContext(userDataDir, {
+  const launchArgs = ["--no-first-run", "--no-default-browser-check", `--host-resolver-rules=${rules}`, "--ignore-certificate-errors", "--no-proxy-server",
+    ...(screenInfo ? [`--screen-info=${screenInfo}`] : [])]; // no system proxy: it would bypass the host mapping
+  let ctx = await chromium.launchPersistentContext(userDataDir, {
     executablePath: CHROMIUM, headless, ignoreHTTPSErrors: true,
     ...(nativeViewport ? { viewport: null } : { viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1 }),
-    ignoreDefaultArgs: visibleScrollbars ? ["--hide-scrollbars"] : undefined,
-    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, "--no-first-run", "--no-default-browser-check", `--host-resolver-rules=${rules}`, "--ignore-certificate-errors", "--no-proxy-server", ...(screenInfo ? [`--screen-info=${screenInfo}`] : [])], // no system proxy: it would bypass the host mapping
+    ignoreDefaultArgs: ["--disable-extensions", ...(visibleScrollbars ? ["--hide-scrollbars"] : [])],
+    args: launchArgs,
   });
+  const browserMajor = Number(ctx.browser().version().match(/^\d+/)?.[0] ?? 0);
+  if (browserMajor >= 137) {
+    const cdp = await ctx.browser().newBrowserCDPSession();
+    try { await cdp.send("Extensions.loadUnpacked", { path: extDir }); }
+    finally { await cdp.detach(); }
+  } else {
+    await ctx.close();
+    ctx = await chromium.launchPersistentContext(userDataDir, {
+      executablePath: CHROMIUM, headless, ignoreHTTPSErrors: true,
+      ...(nativeViewport ? { viewport: null } : { viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1 }),
+      ignoreDefaultArgs: ["--disable-extensions", ...(visibleScrollbars ? ["--hide-scrollbars"] : [])],
+      args: [...launchArgs, `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`],
+    });
+  }
   let sw = ctx.serviceWorkers().find((w) => w.url().endsWith("/assets/background.js"));
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { predicate: (w) => w.url().endsWith("/assets/background.js"), timeout: 20000 });
   const extId = new URL(sw.url()).host;
   // a plain extension page used as the RPC endpoint (chrome.runtime.sendMessage -> background)
-  const rpcPage = await ctx.newPage();
+  let rpcPage = await ctx.newPage();
   await rpcPage.goto(`chrome-extension://${extId}/offscreen.html`);
   const rpc = (type, payload = {}) => rpcPage.evaluate(([t, p]) => chrome.runtime.sendMessage({ type: t, ...p }), [type, payload]);
   // ask the content script of an open marketplace tab
@@ -134,7 +150,9 @@ export async function launch({ headless = true, grantAe = false, reuse = null, v
     throw new Error(`content script for ${site} never answered`);
   };
   const close = async ({ keep = false } = {}) => { try { await ctx.close(); } finally { server.close(); if (!keep) { fs.rmSync(userDataDir, { recursive: true, force: true }); if (grantAe || reuse) fs.rmSync(extDir, { recursive: true, force: true }); } } };
-  return { api, userDataDir, extDir, ctx, sw, extId, rpc, rpcPage, serving, requests, imageFixtures, imageRequests,
+  return { api, userDataDir, extDir, ctx, get sw() { return sw; }, set sw(value) { sw = value; },
+    extId, rpc, get rpcPage() { return rpcPage; }, set rpcPage(value) { rpcPage = value; },
+    serving, requests, imageFixtures, imageRequests,
     snapshotOf, close, setSync: (o) => sw.evaluate((x) => chrome.storage.sync.set(x), o) };
 }
 

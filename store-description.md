@@ -1,4 +1,4 @@
-# Chrome Web Store description (v2.6)
+# Chrome Web Store description draft (v3.0.1)
 
 ## Русский
 
@@ -6,14 +6,12 @@
 
 Откройте страницу товара, нажмите «Отслеживать цену», и расширение само проверит цену в фоне и сообщит, когда она упадёт. Без регистрации и аккаунта. Опция «Делиться ценами» выключена, пока вы сами её не включите.
 
-ЧТО НОВОГО В ВЕРСИИ 2.6
-• Обучающее видео на приветственной странице: за 24 секунды показывает, как добавить товар и получить уведомление.
-• Приветствие из двух страниц: три шага, затем «История цены» с переключателем «Делиться ценами» (по умолчанию выключен).
-• «Делиться ценами»: график показывает историю цены, собранную другими пользователями, даже если вы только что добавили товар.
-• Кнопка «EN» / «RU» в шапке: язык интерфейса переключается одним нажатием.
-• В Настройках внизу видна версия расширения и ссылка «Проверить обновления».
-• Понятные подсказки в пустом списке: что делать и какие магазины поддерживаются.
-• Новые разрешения не нужны.
+ЧТО НОВОГО В ВЕРСИИ 3.0.1
+• Улучшено распознавание цен на Ozon и поиск цены выбранного товара на Wildberries. При ошибке последняя подтверждённая цена, наличие и история сохраняются.
+• Фоновые проверки используют неактивную вкладку, если для подтверждения цены требуется отрисованная страница. В Настройках можно запретить такие вкладки; ранее сохранённый выбор сохраняется.
+• Средний щелчок по миниатюре открывает товар в одной неактивной вкладке и оставляет список открытым.
+• Уточнено согласие на обмен ценами: он выключен до явного включения; при включённом обмене подтверждённая публичная цена может отправляться и после фоновой проверки.
+• Новые разрешения не требуются. Товары, папки и настройки сохраняются.
 
 МАГАЗИНЫ
 • Ozon
@@ -61,13 +59,13 @@ AliExpress
 
 ДЕЛИТЬСЯ ЦЕНАМИ (по желанию)
 • Выключено, пока вы сами не включите «Делиться ценами» на приветственной странице или в Настройках.
-• Если включить, расширение отправляет на наш сервер только магазин (ozon, wb, ym, ali), ID товара и цену (в рублях) со страницы товара, которую вы открыли, и показывает на графике историю, собранную другими. Время записи добавляет сервер. Не отправляются ваш список товаров, адреса страниц, аккаунт, имя, история браузера и другие личные данные. IP-адрес сервер получает, но не сохраняет. Цена по карте Ozon и с Яндекс Пэй не отправляется.
+• Если включить, после подтверждения наличия и публичной цены на открытой странице товара или во время фоновой проверки расширение отправляет на сервер только магазин (ozon, wb, ym, ali), ID товара и цену в рублях. На графике показывается история, собранная другими. Время записи добавляет сервер. Не отправляются ваш список товаров, адреса страниц, аккаунт, имя, история браузера и другие личные данные. IP-адрес сервер получает, но не сохраняет. Цена по карте Ozon и с Яндекс Пэй не отправляется.
 • Данные хранятся в Yandex Cloud (YDB), Россия, используются для показа истории цен других пользователей и улучшения отслеживания цен, не продаются и не используются для рекламы.
-• Выключается в любой момент: отправка полностью прекращается. Уже отправленные цены анонимны и не связаны с вами, поэтому удалить их по отдельности нельзя.
+• Выключается в любой момент: новые запросы прекращаются, уже начатый запрос может завершиться. Ранее отправленные цены анонимны и не связаны с вами, поэтому удалить их по отдельности нельзя.
 
 ПРИВАТНОСТЬ
 • Ваши товары, папки, история и настройки хранятся локально в браузере. Они не отправляются, кроме трёх значений (магазин, ID товара, цена), если вы включили «Делиться ценами».
-• Разрешения нужны только для работы: фоновые проверки (alarms), уведомления, хранение данных, чтение страниц поддерживаемых магазинов. Доступ к AliExpress запрашивается отдельно и только по вашему действию.
+• Разрешения нужны только для работы: фоновые проверки (alarms), уведомления, хранение данных и чтение страниц Ozon, Wildberries и Яндекс Маркета. Доступ к страницам AliExpress запрашивается отдельно и только по вашему действию.
 • Расширение не связано с Ozon, Wildberries, Яндекс Маркетом и AliExpress.
 
 Нашли ошибку или не хватает функции? Напишите отзыв, мы читаем каждый.
@@ -80,14 +78,12 @@ Price tracker for Ozon, Wildberries, Yandex Market and AliExpress: track product
 
 Open a product page, press "Track price", and the extension checks the price in the background and tells you when it drops. No account, no sign-up. "Share prices" stays off until you turn it on.
 
-WHAT'S NEW IN 2.6
-• Onboarding video on the welcome page: 24 seconds showing how to add a product and get an alert.
-• Two-page welcome: three steps, then "Price history" with the "Share prices" switch (off by default).
-• "Share prices": the chart shows price history collected from other users, even for a product you have just added.
-• An "EN" / "RU" button in the header switches the interface language in one tap.
-• Settings now show the extension version and a "Check for updates" link at the bottom.
-• Helpful hints in an empty list: what to do and which stores are supported.
-• No new permissions.
+WHAT'S NEW IN VERSION 3.0.1
+• Ozon price recognition and Wildberries selected-product price matching were updated. If a check fails, the last verified price, availability, and history are preserved.
+• Background checks use an inactive tab when a rendered page is needed to verify a price. Settings can prohibit checking tabs, and an existing saved preference is preserved.
+• Middle-click a product thumbnail to open one inactive marketplace tab and keep the product list open.
+• The price-sharing consent now clearly says sharing is off until explicitly enabled and that a verified public price may also be shared after a background check.
+• No new permissions are required. Products, folders, and settings are preserved.
 
 STORES
 • Ozon
@@ -135,13 +131,13 @@ DESIGN AND CONVENIENCE
 
 SHARE PRICES (optional)
 • Off until you turn on "Share prices", on the welcome page or in Settings.
-• When on, the extension sends our server only the store (ozon, wb, ym, ali), the product ID and the price (in rubles) from a product page you open, and shows on the chart the history collected from others. The server adds the time of the record. Your product list, page addresses, account, name, browsing history and other personal data are not sent. The server receives your IP address but does not store it. The Ozon card price and the Yandex Pay price are not sent.
+• When on, after a product page visit or a background check confirms an in-stock public price, the extension sends our server only the store (ozon, wb, ym, ali), product ID and price in rubles. The chart shows price history collected from others. The server adds the record time. Your product list, page addresses, account, name, browsing history and other personal data are not sent. The server receives your IP address but does not store it. The Ozon card price and Yandex Pay price are not sent.
 • Data is stored in Yandex Cloud (YDB), Russia, used to show price history from other users and to improve price tracking, and is not sold or used for ads.
-• You can turn it off at any time: all sending stops. Prices already shared are anonymous and not linked to you, so they cannot be deleted individually.
+• You can turn it off at any time: new requests stop, though a request already in progress may finish. Prices already shared are anonymous and not linked to you, so they cannot be deleted individually.
 
 PRIVACY
 • Your products, folders, history and settings are stored locally in your browser. They are not sent, except the three values (store, product ID, price) if you turned on "Share prices".
-• Permissions are used only to work: background checks (alarms), notifications, storage, and reading pages of the supported stores. AliExpress access is requested separately and only when you ask for it.
+• Permissions are used only to work: background checks (alarms), notifications, storage, and access to Ozon, Wildberries and Yandex Market pages. AliExpress page access is requested separately and only when you ask for it.
 • Not affiliated with Ozon, Wildberries, Yandex Market or AliExpress.
 
 Found a bug or missing a feature? Leave a review, we read every one.

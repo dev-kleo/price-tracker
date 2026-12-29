@@ -1,0 +1,19 @@
+suite	exit	result
+folder-sorting	0	folder-sorting: 57/57 passed
+savings-panel	0	savings-panel: 23/23 passed
+marketplace-badges	0	marketplace-badges: 31/31 passed
+nested-folders	0	nested-folders: 44/44 passed
+retry-failed	0	retry-failed: 24/24 passed
+background-checking	0	background-checking: 32/32 passed
+popup-resize	0	popup-resize: 32/32 passed
+tab-gestures	0	tab-gestures: 31/31 passed
+availability-flow	0	availability-flow: 87/87 passed
+price-integrity	0	price-integrity: 13/13 passed
+notifications	0	notifications: 22/22 passed
+parsers	0	parsers: 37/37 passed
+aliexpress	0	aliexpress: 28/28 passed
+shared-history	0	shared-history: 66/66 passed
+ui	1	ui: 82/83 passed, 1 FAILED
+hotfix	0	hotfix: 24/24 passed
+rate-logic	0	rate-logic: ok
+TOTAL_FAILURES=1

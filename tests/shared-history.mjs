@@ -39,8 +39,8 @@ if (welcome) {
   const paras = await welcome.locator(".text p").allInnerTexts();
   check("page 2 text is exactly the agreed copy", JSON.stringify(paras) === JSON.stringify([
     "История цены начинается с того момента, как вы начали отслеживать товар.",
-    "Если включить обмен ценами, вы поможете улучшить расширение: собранные цены помогают показывать историю, даже если вы только что добавили товар.",
-    "Отправляются только магазин, номер товара и цена. Никаких личных данных. Отключить можно в любой момент в настройках."]), paras);
+    "Если включить обмен, после подтверждения публичной цены на открытой странице или при фоновой проверке цена поможет показать общую историю даже для нового товара.",
+    "Отправляются только магазин, ID товара и цена в рублях. Обмен выключен, пока вы его не включите, и его можно отключить в настройках."]), paras);
   check("page 2: switch «Делиться ценами» is OFF by default", (await welcome.locator(".switch-row").innerText()).trim() === "Делиться ценами" && !(await welcome.locator("#share").isChecked()));
   check("page 2 has «Назад», «Готово» and «Пропустить»", (await welcome.getByRole("button", { name: "Назад" }).isVisible()) && (await welcome.getByRole("button", { name: "Готово" }).isVisible()) && (await welcome.getByRole("button", { name: "Пропустить" }).first().isVisible()));
   check("opening the pages and looking at the switch made no request to the API", env.api.posts.length === 0 && env.api.gets.length === 0, { p: env.api.posts.length, g: env.api.gets.length });
@@ -176,6 +176,12 @@ const wbPage = await env.ctx.newPage(); env.serving.wb = "available"; await wbPa
 const snap = await env.snapshotOf("wb"); await env.rpc("WB_TRACK", { snapshot: snap }); await wbPage.close();
 const local = await env.rpc("GET_HISTORY", { productId: "wb:1415895532", since: 0 });
 check("tracked product has one local point", local.length === 1, local.length);
+await sync({ sharedHistory: false });
+env.api.posts.length = 0;
+env.api.gets.length = 0;
+await env.rpc("REFRESH_PRODUCT", { id: "wb:1415895532" });
+check("an unconsented scheduled/manual background check sends no shared-price request",
+  env.api.posts.length === 0 && env.api.gets.length === 0, { posts: env.api.posts, gets: env.api.gets });
 await env.sw.evaluate(() => chrome.storage.sync.set({ sharedHistory: false }));
 const popup = await env.ctx.newPage(); await popup.setViewportSize({ width: 420, height: 600 });
 await popup.goto(`chrome-extension://${env.extId}/popup.html`); await popup.waitForSelector(".row.product");
@@ -213,10 +219,20 @@ check("on a supported store page the empty state says what to press", store.text
 
 // ---- 10. ask once: the card in the popup (existing users) ----
 await env.sw.evaluate(() => chrome.storage.sync.remove("sharedHistory"));
+await reset();
 const prod = await env.ctx.newPage(); env.serving.wb = "available"; await prod.goto(SITES.wb.url, { waitUntil: "load" }); await env.rpc("WB_TRACK", { snapshot: await env.snapshotOf("wb") }); await prod.close();
+await sleep(SEND_MS);
+check("an unconsented product-page visit sends no shared-price request", posts().length === 0, posts());
 const ask = await env.ctx.newPage(); await ask.setViewportSize({ width: 420, height: 600 });
 await ask.goto(`chrome-extension://${env.extId}/popup.html`); await ask.waitForSelector(".row.product"); await sleep(400);
 check("undecided users see the one-time question", (await ask.locator(".rate-title", { hasText: "Делиться ценами" }).count()) === 1);
+check("Russian consent copy discloses page and background-check sharing",
+  (await ask.locator(".card.rate .caption").innerText()).includes("при фоновой проверке"), await ask.locator(".card.rate .caption").innerText());
+await ask.locator(".lang-btn").first().click();
+await ask.locator(".card.rate .caption").filter({ hasText: "in a background check" }).waitFor();
+check("English consent copy discloses page and background-check sharing",
+  (await ask.locator(".card.rate .caption").innerText()).includes("in a background check"), await ask.locator(".card.rate .caption").innerText());
+await ask.locator(".lang-btn").first().click();
 await ask.screenshot({ path: "results/shots/21-shared-card.png" });
 await ask.locator(".card.rate .pill", { hasText: "Не сейчас" }).click(); await sleep(400);
 check("«Не сейчас» is remembered as OFF and the card goes away", (await env.sw.evaluate(() => chrome.storage.sync.get("sharedHistory"))).sharedHistory === false && (await ask.locator(".card.rate").count()) === 0);

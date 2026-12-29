@@ -1,10 +1,38 @@
 // Run with the same CHROMIUM_EXE and local HTTPS fixtures as background-checking.mjs.
 import fs from "node:fs";
-import { launch, reporter, SITES, sleep } from "./lib.mjs";
+import os from "node:os";
+import path from "node:path";
+import { EXT, launch, reporter, SITES } from "./lib.mjs";
 import { actionPopup, until } from "./toolbar-popup.mjs";
 
 const { check, finish } = reporter("hotfix");
-const env = await launch();
+const extDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-hotfix-extension-"));
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-hotfix-"));
+const skip = new Set(["tests", ".git", "docs", "node_modules", ".impeccable"]);
+fs.cpSync(EXT, extDir, { recursive: true, filter: (src) => !skip.has(path.relative(EXT, src).split(path.sep)[0]) });
+const background = path.join(extDir, "assets/background.js");
+const probe = path.join(extDir, "assets/shortcut-test-probe.js");
+fs.writeFileSync(probe, `
+  async function record(event) {
+    const { shortcutProbe = [] } = await chrome.storage.local.get("shortcutProbe");
+    shortcutProbe.push(event);
+    await chrome.storage.local.set({ shortcutProbe });
+  }
+  const create = chrome.tabs.create.bind(chrome.tabs);
+  chrome.tabs.create = async (...args) => {
+    const tab = await create(...args);
+    await record({ type: "create", properties: args[0], id: tab.id, active: tab.active });
+    return tab;
+  };
+  const update = chrome.tabs.update.bind(chrome.tabs);
+  chrome.tabs.update = async (...args) => {
+    const tab = await update(...args);
+    await record({ type: "update", id: args[0], properties: args[1], url: tab.url, pendingUrl: tab.pendingUrl });
+    return tab;
+  };
+`);
+fs.writeFileSync(background, 'import "./shortcut-test-probe.js";\n' + fs.readFileSync(background, "utf8"));
+const env = await launch({ reuse: { extDir, userDataDir } });
 const { rpc, ctx, serving, requests, sw } = env;
 const refresh = (store) => rpc("REFRESH_PRODUCT", { id: SITES[store].productId });
 const history = (store) => rpc("GET_HISTORY", { productId: SITES[store].productId });
@@ -18,19 +46,32 @@ const products = Object.entries(SITES).map(([name, { productId: id, url }]) => (
 }));
 const backup = { version: 3, products, history: [], folders: [{ id: "parent", name: "Parent" },
   { id: "child", name: "Child", parentId: "parent" }] };
-const tabState = () => sw.evaluate(async () => (await chrome.tabs.query({})).map(({ id, active }) => ({ id, active })));
+const tabState = () => sw.evaluate(async () => (await chrome.tabs.query({})).map(({ id, active, url, pendingUrl }) =>
+  ({ id, active, url, pendingUrl })));
 async function shortcut(label, url, click) {
   const tabs = await tabState();
   const original = JSON.stringify(await rpc("GET_PRODUCTS"));
-  const [page] = await Promise.all([ctx.waitForEvent("page", { timeout: 6000 }), click()]);
-  await page.waitForURL(url, { timeout: 6000 });
-  await sleep(850);
+  const before = await sw.evaluate(() => chrome.storage.local.get("shortcutProbe")
+    .then(({ shortcutProbe = [] }) => shortcutProbe.length));
+  await click();
+  const events = await until(
+    () => sw.evaluate((index) => chrome.storage.local.get("shortcutProbe")
+      .then(({ shortcutProbe = [] }) => shortcutProbe.slice(index)), before),
+    (current) => current.some((event) => event.type === "update" && event.properties?.url === url),
+    `shortcut navigation to ${url}`,
+  );
   const after = await tabState();
   const added = after.filter((t) => !tabs.some((prev) => prev.id === t.id));
-  check(label, added.length === 1 && !added[0].active &&
+  const created = events.filter((event) => event.type === "create");
+  const updates = events.filter((event) => event.type === "update");
+  const matchingUpdate = updates.find((event) => event.properties?.url === url);
+  check(label, added.length === 1 && created.length === 1 && created[0].id === added[0]?.id &&
+    created[0].properties?.active === false && matchingUpdate?.id === added[0]?.id &&
+    (matchingUpdate.url === url || matchingUpdate.pendingUrl === url || matchingUpdate.properties.url === url) &&
+    !added[0].active &&
     tabs.every((t) => after.some((a) => a.id === t.id && a.active === t.active)) &&
-    original === JSON.stringify(await rpc("GET_PRODUCTS")), added);
-  await page.close();
+    original === JSON.stringify(await rpc("GET_PRODUCTS")), { added, created, updates });
+  await sw.evaluate((id) => chrome.tabs.remove(id), added[0].id);
 }
 try {
   const welcome = await until(() => ctx.pages().find((p) => p.url().endsWith("welcome.html")), Boolean, "welcome");

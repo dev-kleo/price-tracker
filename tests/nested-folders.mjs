@@ -371,7 +371,8 @@ try {
   const beforeReload = await worker();
   await env.rpcPage.evaluate(() => { setTimeout(() => chrome.runtime.reload(), 50); });
   await until(worker, (id) => id && id !== beforeReload, "extension reload");
-  const rpcPage = await env.ctx.newPage();
+  env.rpcPage = await env.ctx.newPage();
+  const rpcPage = env.rpcPage;
   await rpcPage.goto(`chrome-extension://${env.extId}/check-tab.html`);
   check("extension reload leaves nested IDs and links intact",
     await rpcPage.evaluate(async (id) => (await chrome.runtime.sendMessage({ type: "GET_FOLDERS" })).find((f) => f.id === id)?.parentId, brand.id) === shampoo.id);

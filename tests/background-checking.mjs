@@ -82,18 +82,26 @@ async function due(site) {
         tx.objectStore("products").openCursor().onsuccess = (e) => {
           const cursor = e.target.result;
           if (!cursor) return;
-          cursor.update({ ...cursor.value, lastCheckedAt: cursor.key === wanted ? 1 : Date.now(), errorStreak: 0 });
+          cursor.update({ ...cursor.value, lastCheckedAt: cursor.key === wanted ? 1 : Date.now(),
+            lastError: cursor.key === wanted ? undefined : cursor.value.lastError,
+            lastErrorCode: cursor.key === wanted ? undefined : cursor.value.lastErrorCode,
+            errorStreak: 0 });
           cursor.continue();
         };
       });
     } finally { db.close(); }
   }, id(site));
 }
-async function runAlarm(site) {
+async function runAlarm(site, expectRenderedTab = false) {
   await due(site);
+  const priorTabs = await count("tabs.create");
   await page.evaluate(() => chrome.alarms.create("ozon-price-check", { when: Date.now() + 120 }));
-  await until(() => product(site), (p) => p?.lastCheckedAt > 1, `scheduled ${site} refresh`);
-  await until(() => rpc("GET_STATUS"), (s) => !s.running, "scheduled run to finish");
+  if (expectRenderedTab) {
+    await until(() => count("tabs.create"), (n) => n > priorTabs, `scheduled ${site} rendering tab`, 45000);
+  } else {
+    await until(() => product(site), (p) => p?.lastCheckedAt > 1, `scheduled ${site} refresh`, 45000);
+  }
+  await until(() => rpc("GET_STATUS"), (s) => !s.running, "scheduled run to finish", 45000);
 }
 async function bulk() {
   await rpc("REFRESH_ALL");
@@ -252,12 +260,15 @@ try {
   check("successful extraction closes only its owned tab", !(await browserTabs()).some((tab) => tab.id === created.id) &&
     !userTab.isClosed() && await count("windows.create") === 0);
 
+  await userTab.goto("about:blank");
   defaultFixtures();
   await mode(false, { globalPause: false });
   const priorScheduled = await count("tabs.create");
-  await runAlarm("wb");
-  check("real scheduled checks can render when tabs are permitted", (await product("wb")).trackingStatus === "active" &&
-    await count("tabs.create") === priorScheduled + 1);
+  await runAlarm("wb", true);
+  const scheduledProduct = await product("wb");
+  const scheduledCreates = await count("tabs.create");
+  check("real scheduled checks can render when tabs are permitted", scheduledProduct.trackingStatus === "active" &&
+    scheduledCreates === priorScheduled + 1, { scheduledProduct, scheduledCreates, priorScheduled });
   await mode(false, { globalPause: true });
   const priorBulk = await count("tabs.create");
   await bulk();

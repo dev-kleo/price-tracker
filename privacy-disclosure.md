@@ -19,7 +19,7 @@ What the server unavoidably sees: the IP address and request time of every reque
 ## Chrome Web Store: Privacy practices tab
 
 1. **Single purpose:** "Track prices of products on Ozon, Wildberries, Yandex Market and AliExpress, show price history and alert the user when a price drops."
-2. **Permission justifications** (unchanged list: alarms, notifications, storage, scripting, offscreen; hosts: the four marketplaces). No new permission was added for the API, because it answers with open CORS. The justification for `storage` should now also say it stores the sharing choice and a small cache of shared history.
+2. **Permission justifications:** alarms, notifications, storage, scripting, and offscreen, plus required host access to Ozon, Wildberries, and Yandex Market for product extraction. AliExpress access is optional and requested only after the user enables it. No host permission was added for the shared-history API because it answers with open CORS. The justification for `storage` should also say it stores the sharing choice and a small cache of shared history.
 3. **Remote code:** No.
 4. **Data collection:** tick **Web history**. Product ids of pages the user opens (including background checks while sharing is on) are the closest category. Tick **Website content** only if you consider the price to be page content. If in doubt, tick both. Do not tick personally identifiable information, health, financial, authentication, personal communications, location or user activity data, unless you add logging that would qualify.
 5. **Certify all three statements:** the data is not sold to third parties, not used or transferred for purposes unrelated to the single purpose, and not used for creditworthiness or lending.
