@@ -264,7 +264,30 @@ try {
   defaultFixtures();
   await mode(false, { globalPause: false });
   const priorScheduled = await count("tabs.create");
-  await runAlarm("wb", true);
+  // Hold a real scheduled request until an already-open idle view sees Stop.
+  const watcher = await env.ctx.newPage();
+  await watcher.goto(`chrome-extension://${env.extId}/popup.html?tab=1`);
+  await watcher.locator(".row.product").first().waitFor();
+  const stop = watcher.locator(".stop-checks");
+  check("idle view hides Stop", await stop.isHidden());
+  let releaseRequest;
+  const response = new Promise(resolve => { releaseRequest = resolve; });
+  env.serving.wb = () => response;
+  const requestStart = env.requests.length;
+  const scheduled = runAlarm("wb", true);
+  try {
+    await stop.waitFor({ state: "visible", timeout: 10000 });
+    await until(() => env.requests.slice(requestStart).some(r => r.site === "wb" && r.document), Boolean, "active scheduled request");
+    await stop.click();
+  } finally {
+    releaseRequest("available");
+    await scheduled;
+    defaultFixtures();
+  }
+  await stop.waitFor({ state: "hidden" });
+  check("idle view detects alarm and clears Stop after drain", !(await rpc("GET_STATUS")).running);
+  await watcher.close();
+  await userTab.bringToFront();
   const scheduledProduct = await product("wb");
   const scheduledCreates = await count("tabs.create");
   check("real scheduled checks can render when tabs are permitted", scheduledProduct.trackingStatus === "active" &&

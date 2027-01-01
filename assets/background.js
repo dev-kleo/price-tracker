@@ -928,6 +928,11 @@ const retryFailed = createFailedRetry({
 let RUN = 0;
 let stopRequested = false;
 let LP = 0;
+// Views can be idle when an alarm or another view starts a batch.
+// They read GET_STATUS on receipt so delayed messages cannot restore stale state.
+function notifyBatchStatus() {
+  void chrome.runtime.sendMessage({ type: "CHECK_BATCH_CHANGED" }).catch(() => {});
+}
 async function J(force) {
   if (RUN) return;
   RUN++;
@@ -942,6 +947,7 @@ async function J(force) {
       now - product.lastCheckedAt >= (product.status === "unavailable" ? DAYMS :
         product.errorStreak >= 5 ? Math.max(interval / 2, 216e5) : interval / 2));
     const items = (await p()).filter(eligible).map(checkReference);
+    if (items.length) notifyBatchStatus();
     const stop = () => { if (stopRequested) items.length = 0; return stopRequested; };
     await runCheckQueue(items, async (ref, inFlight) => {
       if (stop()) return false;
@@ -954,7 +960,10 @@ async function J(force) {
       return true;
     });
     if (Date.now() - LP > DAYMS) { LP = Date.now(); await PR().catch(() => {}); }
-  } finally { RUN--; }
+  } finally {
+    RUN--;
+    notifyBatchStatus();
+  }
 }
 async function Q(id) {
   const product = await T(id);

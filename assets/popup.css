@@ -31,7 +31,7 @@ input:focus-visible, select:focus-visible { outline-offset: 0; }
 body.tab .app { max-width: var(--content-max); margin: 0 auto; }
 .stage { position: absolute; inset: 0; overflow: hidden; }
 .screen { position: absolute; inset: 0; background: var(--ground); will-change: transform; contain: layout paint; }
-.screen:not(.root) { touch-action: pan-y pinch-zoom; }
+body.tab #root:has(.screen:not(.root)), .screen:not(.root) { touch-action: pan-y pinch-zoom; }
 .screen.fade-in { animation: fade-in var(--t-fast) linear; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .scroll { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hairline) transparent; }

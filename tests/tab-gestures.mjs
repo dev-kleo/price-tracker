@@ -162,6 +162,14 @@ try {
   await tab.locator(".screen.detail").waitFor({ state: "detached" });
   check("deliberate left edge swipe returns to products in full tab", await product.isVisible());
   await product.click();
+  await until(metrics, (result) => !result.transform, "second detail transition");
+  await tab.mouse.move(3, edge.y + 110);
+  await tab.mouse.down();
+  await tab.mouse.move(180, edge.y + 110, { steps: 12 });
+  await tab.mouse.up();
+  await tab.locator(".screen.detail").waitFor({ state: "detached" });
+  check("viewport edge also navigates back outside the centered panel", await product.isVisible());
+  await product.click();
   await tab.locator(".detail .back").click();
   await tab.getByRole("tab", { name: "Folders", exact: true }).click();
   await tab.getByText("Gesture folder", { exact: true }).click();

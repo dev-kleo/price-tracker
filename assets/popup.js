@@ -108,6 +108,7 @@ const folderViewsChanged = debounce(() => {
   if (state.loaded) refreshFolderViews().catch(() => {});
 }, 100);
 chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === "CHECK_BATCH_CHANGED") void syncBatchStatus();
   if (message?.type === "FOLDERS_CHANGED") folderViewsChanged();
   if (message?.type === "FOLDER_SORT_CHANGED" && validFolderSort(message.mode)) applyFolderSort(message.folderId, message.mode);
   if (message?.type === "FOLDER_PRODUCT_CHECKED") {
@@ -158,6 +159,11 @@ function release(s) {
 function canSwipeBack(s, event) {
   if (s !== stack.at(-1) || document.fullscreenElement || event.target.closest(NO_SWIPE)) return false;
   const { clientX: x, clientY: y } = event;
+  if (IN_TAB) {
+    // The full-width root receives swipes outside the centered panel.
+    const inset = x - s.el.getBoundingClientRect().left;
+    if (layer.childElementCount || (x > 22 && (inset < 0 || inset > 22))) return false;
+  }
   const scrollbarWidth = s.scroll.offsetWidth - s.scroll.clientWidth;
   if (scrollbarWidth > 0 && x >= s.scroll.getBoundingClientRect().right - scrollbarWidth) return false;
   if (event.pointerType !== "mouse") return true;
@@ -192,11 +198,10 @@ function push(spec) {
 
   // swipe right to go back: 1:1 with the pointer from where the screen is now (so a grab mid-slide does not jump), rubber band on the other side
   let base = 0;
-  s.stopDrag = drag(s.el, {
+  s.stopDrag = drag(IN_TAB ? document.getElementById("root") : s.el, {
     axis: "x",
     directionRatio: 1.5,
-    canStart: (event) => (!IN_TAB || event.clientX - s.el.getBoundingClientRect().left <= 22) &&
-      canSwipeBack(s, event),
+    canStart: (event) => canSwipeBack(s, event),
     onStart: () => { base = s.sp.x; s.sp.cancel(); },
     onMove: (d) => {
       if (s !== stack.at(-1)) return;
@@ -1374,8 +1379,11 @@ async function syncBatchStatus() {
   if (revision !== batchRevision) return;
   if (status && state.refreshingAll !== status.running) {
     state.refreshingAll = status.running;
-    if (status.running) renderRoot();
-    else await reload();
+    updateStopButton();
+    if (status.running) {
+      const label = rootScreen.content.querySelector(".status-line");
+      if (label) label.textContent = t().checkingAll;
+    } else await reload();
   }
   // Poll only the worker flag. Rebuilding every row and reading the entire
   // history every two seconds stalls large lists and interrupts scrolling.

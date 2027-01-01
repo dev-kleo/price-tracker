@@ -81,7 +81,7 @@ test("stopping Check all with 177 products drains two active checks and allows a
   const worker = vm.runInNewContext(section("const BATCH_CONCURRENCY", "async function retryFailedProduct") +
     section("let RUN = 0;", "async function Q(") + "({ J, stop: () => { stopRequested = true; } })", {
     RD: Promise.resolve(), DS: {}, DAYMS: 86400000, PR: async () => {},
-    chrome: { storage: { sync: { get: async () => ({}) }, local: { get: async () => ({}) } } },
+    chrome: { runtime: { sendMessage: async () => {} }, storage: { sync: { get: async () => ({}) }, local: { get: async () => ({}) } } },
     checks: new Map(), p: async () => rows, T: async id => rows[id], _: async () => {},
     x: async ({ id }) => { seen.push(id); if (seen.length === 2) active.resolve(); await resume.promise; },
   });
@@ -94,4 +94,65 @@ test("stopping Check all with 177 products drains two active checks and allows a
   rows.length = 1;
   await worker.J(true);
   assert.deepEqual(seen, [0, 1, 0]);
+});
+
+test("an idle popup sees a scheduled batch start and finish without rebuilding on every poll", async () => {
+  const ui = readFileSync(new URL("../assets/popup.js", import.meta.url), "utf8");
+  const state = { refreshingAll: false };
+  let listener, poll, reloads = 0, renders = 0;
+  const button = { hidden: true }, label = { textContent: "" };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const active = Promise.withResolvers(), resume = Promise.withResolvers();
+  const chrome = {
+    runtime: { onMessage: { addListener: fn => { listener = fn; } },
+      sendMessage: async msg => listener(msg) },
+    storage: { sync: { get: async () => ({}) }, local: { get: async () => ({}) } },
+  };
+  const worker = vm.runInNewContext(section("const BATCH_CONCURRENCY", "async function retryFailedProduct") +
+    section("let RUN = 0;", "async function Q(") + "({ J, status: () => ({running: RUN > 0}) })", {
+    chrome, RD: Promise.resolve(), DS: {}, DAYMS: 86400000, PR: async () => {},
+    checks: new Map(), p: async () => [{ id: 1 }], T: async id => ({ id }), _: async () => {},
+    x: async () => { active.resolve(); await resume.promise; },
+  });
+  const sync = vm.runInNewContext(ui.slice(ui.indexOf("chrome.runtime.onMessage.addListener"), ui.indexOf("async function saveSettings")) +
+    ui.slice(ui.indexOf("function updateStopButton()"), ui.indexOf("const SHARE_MIN_PRODUCTS")) + "syncBatchStatus", {
+    rootScreen: { content: { querySelector: selector => selector === ".stop-checks" ? button : label } },
+    t: () => ({ checkingAll: "Checking" }),
+    chrome, state, clearTimeout: () => { poll = null; }, setTimeout: fn => { poll = fn; },
+    send: async () => worker.status(), reload: async () => { reloads++; }, renderRoot: () => { renders++; },
+  });
+  await sync();
+  assert.ok(!poll);
+  const batch = worker.J(false);
+  await active.promise;
+  await tick();
+  assert.equal(state.refreshingAll, true);
+  await poll();
+  await poll();
+  assert.equal(renders, 0);
+  assert.equal(button.hidden, false);
+  assert.equal(label.textContent, "Checking");
+  resume.resolve();
+  await batch;
+  await tick();
+  assert.equal(state.refreshingAll, false);
+  assert.equal(reloads, 1);
+  assert.ok(!poll);
+});
+
+test("tab swipes start at the viewport or panel edge, never in the middle or on controls", () => {
+  const ui = readFileSync(new URL("../assets/popup.js", import.meta.url), "utf8");
+  const source = ui.slice(ui.indexOf("function canSwipeBack"), ui.indexOf("function pop("));
+  const root = { id: "root", closest: () => null };
+  const screen = { el: { getBoundingClientRect: () => ({ left: 230 }) }, scroll: { offsetWidth: 736, clientWidth: 736 } };
+  const testStart = vm.runInNewContext(source + ";canSwipeBack", {
+    IN_TAB: true, document: { getElementById: () => root }, stack: [screen], NO_SWIPE: "button", layer: { childElementCount: 0 },
+  });
+  const start = (clientX, target = root) => testStart(screen, { clientX, target, pointerType: "touch" });
+  assert.equal(start(2), true);
+  assert.equal(start(120), false);
+  assert.equal(start(233, { closest: () => null }), true);
+  assert.equal(start(340, { closest: () => null }), false);
+  assert.equal(start(233, { closest: () => ({}) }), false);
+  assert.match(source, /drag\(IN_TAB \? document.getElementById\("root"\) : s.el/);
 });
