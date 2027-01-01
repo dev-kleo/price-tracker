@@ -676,13 +676,15 @@ async function verifyRendered(tabId, assertOwned, product, adapter) {
     assertOwned();
     const tab = await chrome.tabs.get(tabId);
     if (CAPTCHA_URL.test(tab.url ?? "")) throw checkBlocked();
-    if (tab.status === "complete" && adapter.host.test(tab.url ?? "")) {
+    // A document_idle listener can answer while unrelated images or analytics still load.
+    // Never use the previous document during a pending navigation.
+    if (!tab.pendingUrl && adapter.host.test(tab.url ?? "")) {
       if (!matchesProduct(product, tab.url)) throw badPrice();
       let result;
       try {
         result = await timeout(chrome.tabs.sendMessage(tabId, { type: adapter.type }), 1500);
       } catch {
-        if (!injected) {
+        if (!injected && tab.status === "complete") {
           injected = true;
           assertOwned();
           await timeout(chrome.scripting.executeScript({ target: { tabId }, files: adapter.files }), 1500).catch(() => {});
@@ -793,11 +795,18 @@ async function readProduct(product, confirming = false) {
   }
   const { health } = await chrome.storage.local.get("health");
   if (health?.[store]?.retryAt > Date.now()) throw checkBlocked();
-  const preferRenderer = confirming && !await backgroundOnly();
+  // An HTTP denial ends that attempt. On a subsequent check use the normal
+  // browser path for this session. Keep explicit no-tab and Retry-After rules.
+  const preferTab = store === "ozon" && (product.lastErrorCode === "blocked" ||
+    (await chrome.storage.session.get("ozonUseTab")).ozonUseTab === true);
+  const preferRenderer = (confirming || preferTab) && !await backgroundOnly();
   if (!preferRenderer) {
     try {
       return await fetchProduct(product, store);
     } catch (error) {
+      if (store === "ozon" && error.code === "blocked" && !error.retryAt) {
+        await chrome.storage.session.set({ ozonUseTab: true });
+      }
       if (!(error instanceof w) || error.code !== "rendering_required") throw error;
     }
   }
@@ -917,10 +926,12 @@ const retryFailed = createFailedRetry({
 });
 
 let RUN = 0;
+let stopRequested = false;
 let LP = 0;
 async function J(force) {
   if (RUN) return;
   RUN++;
+  stopRequested = false;
   try {
     await RD;
     const settings = await chrome.storage.sync.get({ ...DS, checkIntervalMinutes: 60 });
@@ -931,11 +942,14 @@ async function J(force) {
       now - product.lastCheckedAt >= (product.status === "unavailable" ? DAYMS :
         product.errorStreak >= 5 ? Math.max(interval / 2, 216e5) : interval / 2));
     const items = (await p()).filter(eligible).map(checkReference);
+    const stop = () => { if (stopRequested) items.length = 0; return stopRequested; };
     await runCheckQueue(items, async (ref, inFlight) => {
+      if (stop()) return false;
       const product = await T(ref.id);
       if (!eligible(product) || !sameCheckReference(product, ref)) return false;
       const { health } = await chrome.storage.local.get("health");
       if (health?.[marketplace(product)]?.retryAt > Date.now()) return false;
+      if (stop()) return false;
       await (inFlight ?? x(product)).catch(() => {});
       return true;
     });
@@ -955,6 +969,11 @@ function Z() {
     if (name === FAILED_RETRY_ALARM) resumeFailedRetry();
   });
 }const RD=E().catch(()=>{});void RD.then(()=>notifications.flush()).catch(reportNotificationError);const UNINSTALL_URL="https://forms.yandex.ru/u/6ad331d349af4770feb7c9a3",setUninstall=()=>{try{Promise.resolve(chrome.runtime.setUninstallURL(UNINSTALL_URL)).catch(()=>{})}catch{}};const FRUN=()=>{chrome.storage.local.get("firstRunAt").then(r=>{Number(r.firstRunAt)>0||chrome.storage.local.set({firstRunAt:Date.now()})}).catch(()=>{})};chrome.runtime.onInstalled.addListener(d=>{S(),setUninstall(),FRUN(),AEREG(),d&&d.reason==="install"&&chrome.tabs.create({url:chrome.runtime.getURL("welcome.html")}).catch(()=>{}),d&&d.reason==="update"&&d.previousVersion&&chrome.storage.local.set({previousVersion:d.previousVersion}).catch(()=>{})});chrome.runtime.onStartup.addListener(()=>{S(),setUninstall(),AEREG()});chrome.storage.onChanged.addListener((t,r)=>{r==="sync"&&t.checkIntervalMinutes&&S()});Z();S();SDG();resumeFailedRetry();chrome.runtime.onMessage.addListener((t,r,e)=>(tt(t,r).then(e,a=>e({error:a instanceof Error?a.message:"Unknown error",...(a?.code?{errorCode:a.code}:{})})),!0));async function tt(t,sd){await Promise.all([RD,checkingTabsReady]);const tabId = sd?.tab?.id;
+if (t.type === "STOP_CHECKS" && sd.url?.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) {
+  if (RUN) stopRequested = true;
+  await retryFailed.stop();
+  return { stopping: true };
+}
 if (t.type === "OPEN_PRODUCT_SHORTCUT" && sd.url?.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) return openShortcut(t.id);
 if (tabId && (t.type === "PAGE_UNAVAILABLE" || t.type?.endsWith?.("_OBSERVATION")) &&
     (await chrome.storage.session.get(shortcutKey(tabId)))[shortcutKey(tabId)]) return;

@@ -154,6 +154,18 @@ try {
     documents() === before && (await rpc("GET_PRODUCT", { ozonProductId: SITES.ym.productId })).status === "unavailable");
   check("optional site access remains required", (await refresh("ae")).errorCode === "marketplace_permission");
   await env.setSync({ useFetch: false });
+  serving.ozon = r => r.document ? "b09-bank" : "http403";
+  check("Ozon refusal ends this check without an immediate retry", (await refresh("ozon")).errorCode === "blocked" &&
+    documents() === before);
+  const priorRequests = requests.length;
+  check("next Ozon check goes directly to one inactive tab", (await refresh("ozon")).currentPrice === 3060 &&
+    requests.length === priorRequests + 1 && documents() === ++before);
+  await env.setSync({ useFetch: true });
+  serving.ozon = "b09-bank";
+  await refresh("ozon");
+  check("session preference respects explicit no-tabs mode", documents() === before);
+  await sw.evaluate(() => chrome.storage.session.remove("ozonUseTab"));
+  await env.setSync({ useFetch: false });
   serving.ozon = "http429";
   check("an explicit HTTP refusal never triggers a rendered retry", (await refresh("ozon")).errorCode === "blocked" &&
     documents() === before);

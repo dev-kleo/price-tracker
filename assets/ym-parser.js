@@ -3,6 +3,7 @@
 
   const PATH_RE = /^\/(?:card\/[^/]+|product--[^/]+)\/(\d{5,15})\/?$/i;
   const SOLD_RE = /^(?:(?:сейчас\s+)?нет\s+в\s+(?:продаже|наличии)|(?:этот\s+)?товар\s+(?:закончился|недоступен|распродан|разобрали)(?:\s+у\s+всех\s+продавцов)?|(?:этого\s+)?товара\s+(?:сейчас\s+)?нет\s+в\s+наличии|нет\s+у\s+всех\s+продавцов)[.!]?$/i;
+  const EXTRA_SOLD_RE = /^(?:(?:этот\s+)?товар\s+(?:временно\s+недоступен|больше\s+не\s+прода[её]тся|сейчас\s+недоступен)|(?:временно|пока)\s+нет\s+в\s+(?:наличии|продаже)|(?:этого\s+)?товара\s+(?:больше\s+)?нет\s+в\s+продаже|все\s+предложения\s+закончились)[.!]?$/i;
   const REMOVED_RE = /^(?:продавец удалил этот товар|товар не найден|страница не найдена)[.!]?$/i;
   const BLOCK_RE = /captcha|капча|не робот|проверка безопасности|доступ ограничен|подтвердите, что вы человек/i;
   const OTHER_WIDGET = /recommend|similar|related|alternative|review|сопутств|похож|рекоменду|suggest|вариант|variants|other[-_ ]?sellers|другие продавцы|у других продавцов|ещ[ёе] предложения|может понравиться|также (?:ищут|покупают)|отзывы/i;
@@ -311,7 +312,9 @@
     const controls = cardHeading ? purchaseControls(root, inPrimary) : [];
     const enabled = controls.filter((el) => !el.matches(":disabled") && !el.closest('[aria-disabled="true"]'));
     const buy = enabled.length > 0;
-    const sold = cardHeading && hasMessage(doc, root, inPrimary, SOLD_RE);
+    const sold = cardHeading && (hasMessage(doc, root, inPrimary, SOLD_RE) ||
+      (!buy && state.status !== "available" && ld.status !== "available" &&
+        hasMessage(doc, root, inPrimary, EXTRA_SOLD_RE)));
     if (sold || (state.status === "unavailable" && !buy) ||
         (!buy && state.status !== "available" && ld.status === "unavailable")) return unavailable("out_of_stock");
     if (state.status === "unavailable" || !cardHeading || (controls.length && !buy) ||

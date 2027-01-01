@@ -99,6 +99,7 @@ export async function launch({ headless = true, grantAe = false, reuse = null, v
     requests.push(request);
     const which = typeof serving[site] === "function" ? await serving[site](request) : serving[site];
     if (which === "abort") return req.socket.destroy();
+    if (which === "http403") { res.writeHead(403); return res.end(); }
     if (which === "http500") { res.writeHead(500, { "content-type": "text/html" }); return res.end("<html><body>Internal Server Error</body></html>"); }
     if (which === "http404") { res.writeHead(404, { "content-type": "text/html" }); return res.end("<html><body>Not Found</body></html>"); }
     if (which === "http429") { res.writeHead(429, { "retry-after": "120" }); return res.end(); }

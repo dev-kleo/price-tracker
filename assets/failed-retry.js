@@ -25,9 +25,14 @@ export function createFailedRetry({ products, queue, check, reference, serialize
       }
     });
     await queue([...batch.pending], async (item, inFlight) => {
-      await serialize(() => save({ ...batch,
-        pending: batch.pending.filter(({ id }) => id !== item.id), active: [...batch.active, item.id],
-      }));
+      const started = await serialize(async () => {
+        if (batch.stopping) return false;
+        await save({ ...batch,
+          pending: batch.pending.filter(({ id }) => id !== item.id), active: [...batch.active, item.id],
+        });
+        return true;
+      });
+      if (!started) return false;
       let outcome;
       try {
         outcome = await check(item, inFlight);
@@ -66,5 +71,13 @@ export function createFailedRetry({ products, queue, check, reference, serialize
     return { started: created };
   }
 
-  return { start, resume };
+  async function stop() {
+    await ready;
+    await serialize(async () => {
+      if (!batch?.running || batch.stopping) return;
+      await save({ ...batch, stopping: true, skipped: batch.skipped + batch.pending.length, pending: [] });
+    });
+  }
+
+  return { start, resume, stop };
 }

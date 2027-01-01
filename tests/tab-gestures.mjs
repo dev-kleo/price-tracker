@@ -154,6 +154,14 @@ try {
     await tab.mouse.move(chart.x + chart.width / 2, chart.y + 22);
     await tab.locator(".chart-tip").first().waitFor();
   });
+  const edge = await tab.locator(".screen.detail").boundingBox();
+  await tab.mouse.move(edge.x + 3, edge.y + 110);
+  await tab.mouse.down();
+  await tab.mouse.move(edge.x + 180, edge.y + 110, { steps: 12 });
+  await tab.mouse.up();
+  await tab.locator(".screen.detail").waitFor({ state: "detached" });
+  check("deliberate left edge swipe returns to products in full tab", await product.isVisible());
+  await product.click();
   await tab.locator(".detail .back").click();
   await tab.getByRole("tab", { name: "Folders", exact: true }).click();
   await tab.getByText("Gesture folder", { exact: true }).click();

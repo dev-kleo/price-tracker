@@ -36,14 +36,15 @@
   function readPrices(nm = productId()) {
     // Look only in the product section that owns the heading, never inside a product tile.
     const header = document.querySelector('[class*="productHeader"], .j-product-header');
-    const root = header?.closest('[class*="productPageContent"]') ?? header?.closest(".j-product-header");
+    const root = header?.closest('[class*="productPageContent"], .product-page, [data-nm-id], [data-product-id]') ??
+      header?.closest(".j-product-header") ?? header;
     // Split layouts may put the buy box outside the header. Require explicit article ownership there.
     const scope = root?.closest("main") ?? root;
     const canonical = document.querySelector('link[rel="canonical"]')?.href;
     if (!root || (canonical && productId(canonical) !== nm)) return { price: null };
-    const getPrice = (kind) => {
+    const getPrice = (kind, legacy) => {
       const amounts = new Set();
-      for (const el of scope.querySelectorAll(`[class*="${kind}"]`)) {
+      for (const el of scope.querySelectorAll(`[class*="${kind}"], ${legacy}`)) {
         const owner = el.closest("[data-nm-id], [data-product-id]");
         const id = owner?.dataset.nmId ?? owner?.dataset.productId;
         if ((!root.contains(el) && id !== nm) || (id && id !== nm) ||
@@ -55,8 +56,8 @@
       }
       return amounts.size === 1 ? [...amounts][0] : null;
     };
-    const price = getPrice("priceBlockFinalPrice");
-    const wallet = getPrice("priceBlockWalletPrice");
+    const price = getPrice("priceBlockFinalPrice", ".price-block__final-price");
+    const wallet = getPrice("priceBlockWalletPrice", ".price-block__wallet-price");
     return { price, wallet: wallet !== null && price !== null && wallet < price ? wallet : undefined };
   }
 

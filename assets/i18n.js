@@ -30,6 +30,7 @@ const BASE = {
     useFetchHint: "По умолчанию выключено. При необходимости открываются неактивные вкладки. Если включить, проверки Wildberries и AliExpress не будут работать, а проверки Ozon и Яндекс Маркета могут быть ограничены.",
     renderTabNeeded: "Нужна вкладка для проверки",
     renderTabHint: "Отключите «Запретить вкладки для проверок», чтобы разрешить проверку в фоновой вкладке.",
+    checkUnverified: "Не удалось подтвердить цену или наличие именно этого товара. Предыдущие данные сохранены.",
     checkTemporary: "Временная ошибка проверки. Магазин не вернул данные товара.",
     checkBlocked: "Магазин ограничил доступ или запросил проверку (капчу).",
     checkPermission: "Разрешите доступ к AliExpress в настройках расширения.",
@@ -102,6 +103,7 @@ const BASE = {
     useFetchHint: "Off by default. Automatic checks use inactive tabs when needed. Turning this on prevents Wildberries and AliExpress checks and may limit Ozon and Yandex Market.",
     renderTabNeeded: "Check requires a browser tab",
     renderTabHint: "Turn off “Never open tabs for checks” to allow verification in an inactive tab.",
+    checkUnverified: "Could not verify this product’s price or availability. Previous data was preserved.",
     checkTemporary: "Temporary check failure. The marketplace did not return product data.",
     checkBlocked: "The marketplace restricted access or requested a CAPTCHA.",
     checkPermission: "Allow AliExpress access in the extension settings.",
@@ -229,7 +231,7 @@ const NEW = {
     storeAe: "AliExpress", secStores: "Магазины", aeRow: "AliExpress", aeEnable: "Включить AliExpress", aeEnabled: "Включён", aeDisable: "Отключить", aeOn: "Включить",
     aeHint: "Нужен доступ к aliexpress.ru. Браузер запросит его сейчас и только для этого сайта.", aeGranted: "AliExpress включён. Откройте страницу товара и нажмите «Отслеживать цену».", aeDenied: "Доступ к AliExpress не выдан", aeOff: "AliExpress отключён", rowVariant: "Вариант",
     rateText: "Нравится расширение? Оцените его в Chrome Web Store — это помогает нам расти.", rateGo: "Оценить", rateLater: "Позже", rateClose: "Закрыть",
-    checking: "Проверяем…", checkingAll: "Проверяем цены…", exitFs: "Свернуть",
+    checking: "Проверяем…", checkingAll: "Проверяем цены…", stopChecks: "Остановить", exitFs: "Свернуть",
   },
   en: {
     appTitle: "Products", more: "More",
@@ -306,7 +308,7 @@ const NEW = {
     storeAe: "AliExpress", secStores: "Stores", aeRow: "AliExpress", aeEnable: "Enable AliExpress", aeEnabled: "Enabled", aeDisable: "Disable", aeOn: "Enable",
     aeHint: "Needs access to aliexpress.ru. The browser asks for it now, for this site only.", aeGranted: "AliExpress enabled. Open a product page and press “Track price”.", aeDenied: "AliExpress access was not granted", aeOff: "AliExpress disabled", rowVariant: "Variant",
     rateText: "Enjoying the extension? Rate it in the Chrome Web Store — it helps us grow.", rateGo: "Rate", rateLater: "Later", rateClose: "Close",
-    checking: "Checking…", checkingAll: "Checking prices…", exitFs: "Exit",
+    checking: "Checking…", checkingAll: "Checking prices…", stopChecks: "Stop", exitFs: "Exit",
   },
 };
 

@@ -18,6 +18,7 @@ const CASES = {
     "b02-foreign-price": { kind: "none" },
   },
   wb: {
+    "owned-legacy": { kind: "snapshot", price: 1024, availability: "available" },
     available: { kind: "snapshot", price: 1024, availability: "available" },
     soldout: { kind: "unavailable", reason: "out_of_stock" },
     removed: { kind: "unavailable", reason: "removed" },
@@ -25,6 +26,7 @@ const CASES = {
     "b02-foreign-price": { kind: "none" },
   },
   ym: {
+    "soldout-temporary": { kind: "unavailable", reason: "out_of_stock" },
     available: { kind: "snapshot", price: 127, availability: "available" },
     pay: { kind: "snapshot", price: 127, availability: "available" },
     "soldout-ld": { kind: "unavailable", reason: "out_of_stock" },

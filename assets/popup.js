@@ -58,7 +58,7 @@ const lastSeenAt = (p) => p.lastSuccessfulCheckAt ?? p.updatedAt ?? Date.now();
 const imageOf = (p) => (typeof p.imageUrl === "string" && p.imageUrl.startsWith("https://") ? p.imageUrl : null);
 function checkErrorText(code, fallback) {
   const { renderTabHint, checkTemporary, checkBlocked, checkPermission } = t();
-  return ({ rendering_required: renderTabHint, temporary_check_failure: checkTemporary, price_not_found: checkTemporary,
+  return ({ rendering_required: renderTabHint, temporary_check_failure: checkTemporary, price_not_found: t().checkUnverified,
     blocked: checkBlocked, marketplace_permission: checkPermission })[code] ?? fallback;
 }
 
@@ -132,7 +132,7 @@ function makeScreen(kind) {
   scroll.append(content);
   const dim = h("div", { class: "dim" });
   el.append(scroll, dim);
-  if (!IN_TAB) elastic(scroll, content);
+  if (!IN_TAB && kind !== "root") elastic(scroll, content);
   return { el, scroll, content, dim, kind };
 }
 const rootScreen = makeScreen("root");
@@ -189,13 +189,14 @@ function push(spec) {
     s.sp.set(1);
     requestAnimationFrame(() => { if (stack.at(-1) === s) s.sp.to(0); });
   }
-  if (IN_TAB) return s;
+
   // swipe right to go back: 1:1 with the pointer from where the screen is now (so a grab mid-slide does not jump), rubber band on the other side
   let base = 0;
   s.stopDrag = drag(s.el, {
     axis: "x",
     directionRatio: 1.5,
-    canStart: (event) => canSwipeBack(s, event),
+    canStart: (event) => (!IN_TAB || event.clientX - s.el.getBoundingClientRect().left <= 22) &&
+      canSwipeBack(s, event),
     onStart: () => { base = s.sp.x; s.sp.cancel(); },
     onMove: (d) => {
       if (s !== stack.at(-1)) return;
@@ -205,7 +206,7 @@ function push(spec) {
     onEnd: ({ d, v, cancelled }) => {
       if (s !== stack.at(-1)) return;
       const w = s.el.offsetWidth || 1;
-      const commit = !cancelled && (project(base * w + d, v) > w * 0.5 || (v > 500 && d > 24));
+      const commit = !cancelled && (IN_TAB ? d >= Math.min(96, w * 0.3) : project(base * w + d, v) > w * 0.5 || (v > 500 && d > 24));
       const motion = {
         velocity: cancelled ? 0 : v / w,
         damping: Math.abs(v) > 600 ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--spring-flick-damping")) || 0.78 : undefined,
@@ -341,7 +342,9 @@ function productsTab() {
     updateMatches();
   });
   const nodes = [
-    h("div", { class: "topbar" }, h("span", { class: "status-line", role: "status" }, status), topActions()),
+    h("div", { class: "topbar" }, h("span", { class: "status-line", role: "status" }, status),
+      h("button", { class: "pill tint small stop-checks", type: "button", hidden: !state.refreshingAll && !state.failedRetry?.running,
+        onclick: stopChecks }, t().stopChecks), topActions()),
     h("h1", { class: "title" }, t().appTitle),
     ...banners(), savings, savingsAnchor, sharedCard(), rateCard(),
     h("div", { class: "searchrow" }, h("label", { class: "field" }, icon("search", "icon field-icon"), search, clear), roundButton("filter", t().filtersBtn, openFilterSheet)),
@@ -371,6 +374,7 @@ const retryProcessed = (batch) => retryResults.reduce((sum, result) => sum + (ba
 function renderFailedRetry(eligible = state.products.filter(isErrored).length) {
   if (!productsUi || state.tab !== "products") return;
   const { retryPanel, retryButton, retryStatus } = productsUi;
+  updateStopButton();
   const batch = state.failedRetry;
   retryPanel.hidden = state.seg !== "errors" || !(eligible || batch?.total || state.retryStartError);
   retryButton.hidden = !eligible && !batch?.running;
@@ -507,7 +511,7 @@ function openMore(trigger) {
   openPopover(layer, trigger, (pop, close) => {
     const item = (label, run) => h("button", { class: "menu-item", type: "button", role: "menuitem", onclick: () => { close(); run(); } }, label);
     pop.append(
-      item(t().refreshAll, refreshAll),
+      state.refreshingAll || state.failedRetry?.running ? item(t().stopChecks, stopChecks) : item(t().refreshAll, refreshAll),
       ...(!IN_TAB ? [item(t().openedInTab, () => chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?tab=1") }))] : []),
       ...(!state.ae ? [item(t().aeEnable, enableAe)] : []),
       item(t().settingsTitle, openSettings));
@@ -1352,16 +1356,35 @@ function openSettings() {
 }
 
 /* ================================================== refresh everything, share */
+function updateStopButton() {
+  const button = rootScreen.content.querySelector(".stop-checks");
+  if (button) button.hidden = !state.refreshingAll && !state.failedRetry?.running;
+}
+
+async function stopChecks() {
+  await send("STOP_CHECKS");
+  await syncBatchStatus();
+}
+
+let batchTimer, batchRevision = 0;
+async function syncBatchStatus() {
+  const revision = ++batchRevision;
+  clearTimeout(batchTimer);
+  const status = await send("GET_STATUS").catch(() => null);
+  if (revision !== batchRevision) return;
+  if (status && state.refreshingAll !== status.running) {
+    state.refreshingAll = status.running;
+    if (status.running) renderRoot();
+    else await reload();
+  }
+  // Poll only the worker flag. Rebuilding every row and reading the entire
+  // history every two seconds stalls large lists and interrupts scrolling.
+  if (revision === batchRevision && state.refreshingAll) batchTimer = setTimeout(syncBatchStatus, 1500);
+}
+
 async function refreshAll() {
-  state.refreshingAll = true; renderRoot();
-  try { await send("REFRESH_ALL"); } catch { state.refreshingAll = false; renderRoot(); return; }
-  const poll = async () => {
-    await loadProducts();
-    let running = true;
-    try { running = (await send("GET_STATUS")).running; } catch { running = false; }
-    if (running && state.refreshingAll) { renderRoot(); setTimeout(poll, 2000); } else { state.refreshingAll = false; renderRoot(); }
-  };
-  setTimeout(poll, 1500);
+  await send("REFRESH_ALL");
+  await syncBatchStatus();
 }
 
 const SHARE_MIN_PRODUCTS = 2, SHARE_MIN_DAYS = 3, SHARE_SNOOZE_DAYS = 60;
@@ -1526,6 +1549,7 @@ async function setupResize(root) {
   applyTheme(stored.theme);
   await Promise.all([loadShareState(), loadFailedRetry()]);
   renderTabbar(); await loadProducts(); renderRoot();
+  void syncBatchStatus();
   // deep links from the toolbar popup (it cannot go fullscreen): open straight on the chart that was meant
   const link = new URLSearchParams(location.search);
   const wantGroup = link.get("group"), wantDetail = link.get("detail") ?? link.get("chart");
