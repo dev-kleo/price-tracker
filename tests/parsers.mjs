@@ -81,6 +81,28 @@ try {
       await page.close();
     }
   }
+  // Simulate a WB route change while the previous card is still rendered.
+  env.serving.wb = "available";
+  const wb = await env.ctx.newPage();
+  await wb.goto(SITES.wb.url);
+  const initial = await env.snapshotOf("wb");
+  await wb.evaluate(() => {
+    history.pushState({}, "", "/catalog/99999999/detail.aspx");
+    document.body.append(document.createElement("span"));
+  });
+  const stale = await env.snapshotOf("wb");
+  await wb.evaluate(() => { document.title = "Кружка 99999999 купить за 1 120 ₽"; });
+  const partial = await env.snapshotOf("wb");
+  check("WB route and title cannot relabel a previous price", initial?.price?.value === 1024 &&
+    stale == null && partial == null, { initial, stale, partial });
+  await wb.evaluate(() => {
+    document.querySelector('[class*="productHeader"] h2').textContent = "Новая кружка";
+    document.querySelector('[class*="priceBlockFinalPrice"]').textContent = "1 120 ₽";
+  });
+  const fresh = await env.snapshotOf("wb");
+  check("WB accepts the new card and excludes its stale wallet quote",
+    fresh?.ozonProductId === "wb:99999999" && fresh.price?.value === 1120 && fresh.walletPrice == null, fresh);
+  await wb.close();
 } finally {
   await env.close();
 }

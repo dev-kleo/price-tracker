@@ -25,6 +25,41 @@
     }
   }
 
+  // Wildberries may switch the route, metadata and visible card in separate
+  // renders. A URL change alone must never reassign an old quote or shortage.
+  let routeId = productId();
+  let changedCard = false;
+  const seenNodes = new WeakMap();
+  function ownerId(el) {
+    const owner = el?.closest("[data-nm-id], [data-product-id]");
+    return owner?.dataset.nmId ?? owner?.dataset.productId;
+  }
+  function cardIdentity(nm) {
+    if (nm !== routeId) {
+      changedCard = true;
+      routeId = nm;
+    }
+    if (!nm) return null;
+    const canonical = document.querySelector('link[rel="canonical"]')?.href;
+    const article = document.title.match(/(?:^|\s)(\d{5,15})\s+купить(?:\s|$)/i)?.[1];
+    const header = document.querySelector('[class*="productHeader"], .j-product-header');
+    const headerId = ownerId(header);
+    if ((canonical && productId(canonical) !== nm) || (article && article !== nm) ||
+        (headerId && headerId !== nm)) return null;
+    return { header, confirmed: !!(canonical || article || headerId) };
+  }
+
+  function belongsToCard(el, nm, card) {
+    const owner = ownerId(el);
+    if (owner && owner !== nm) return false;
+    const prior = seenNodes.get(el);
+    const value = el.textContent.trim();
+    if (changedCard && !owner && !card.confirmed) return false;
+    if (prior && prior.nm !== nm && prior.value === value) return false;
+    seenNodes.set(el, { nm, value });
+    return true;
+  }
+
   function readTitle(nm) {
     const fromHeader = textOf('[class*="productHeader"] h2') || textOf('[class*="productHeader"]') || textOf(".j-product-header h1");
     if (fromHeader.length > 1) return fromHeader;
@@ -33,26 +68,24 @@
     return t.length > 1 ? t : "";
   }
 
-  function readPrices(nm = productId()) {
+  function readPrices(nm, card) {
     // Look only in the product section that owns the heading, never inside a product tile.
-    const header = document.querySelector('[class*="productHeader"], .j-product-header');
+    const { header } = card;
     const root = header?.closest('[class*="productPageContent"], .product-page, [data-nm-id], [data-product-id]') ??
       header?.closest(".j-product-header") ?? header;
     // Split layouts may put the buy box outside the header. Require explicit article ownership there.
     const scope = root?.closest("main") ?? root;
-    const canonical = document.querySelector('link[rel="canonical"]')?.href;
-    if (!root || (canonical && productId(canonical) !== nm)) return { price: null };
+    if (!root) return { price: null };
     const getPrice = (kind, legacy) => {
       const amounts = new Set();
       for (const el of scope.querySelectorAll(`[class*="${kind}"], ${legacy}`)) {
-        const owner = el.closest("[data-nm-id], [data-product-id]");
-        const id = owner?.dataset.nmId ?? owner?.dataset.productId;
+        const id = ownerId(el);
         if ((!root.contains(el) && id !== nm) || (id && id !== nm) ||
             el.closest('a, del, s, strike, article, [aria-hidden="true"], [class*="recommend" i], [class*="installment" i], [aria-busy="true"], [hidden], [class*="product-card"]')) continue;
         const style = getComputedStyle(el);
         if (!el.getClientRects().length || style.visibility === "hidden" || style.textDecorationLine.includes("line-through")) continue;
         const price = parseRub(el.textContent);
-        if (price !== null) amounts.add(price);
+        if (price !== null && belongsToCard(el, nm, card)) amounts.add(price);
       }
       return amounts.size === 1 ? [...amounts][0] : null;
     };
@@ -61,16 +94,15 @@
     return { price, wallet: wallet !== null && price !== null && wallet < price ? wallet : undefined };
   }
 
-  function readImage() {
-    const img = Array.from(document.querySelectorAll("img")).map((i) => i.currentSrc || i.src).find((s) => /^(https?:)?\/\/[^/]+\/.*\/\d{5,15}\/images\//.test(s));
+  function readImage(nm) {
+    const img = Array.from(document.querySelectorAll("img")).map((i) => i.currentSrc || i.src).find((s) => /^(?:https?:)?\/\/[^/]+\/.*\/(\d{5,15})\/images\//.exec(s)?.[1] === nm);
     if (!img) return undefined;
     return img.startsWith("//") ? `https:${img}` : img.startsWith("https://") ? img : undefined;
   }
 
-  function soldOut(nm) {
+  function soldOut(nm, card) {
     return [...document.querySelectorAll('[class*="soldOutProduct"]')].some((el) => {
-      const owner = el.closest("[data-nm-id], [data-product-id]");
-      return (owner?.dataset.nmId ?? owner?.dataset.productId ?? nm) === nm &&
+      return belongsToCard(el, nm, card) &&
         el.closest('.j-product-header, [class*="productPageContent"]') && el.getClientRects().length &&
         !el.closest('a, article, [hidden], [aria-hidden="true"], [class*="product-card"], [class*="recommend" i]');
     });
@@ -78,19 +110,20 @@
 
   function snapshot() {
     const nm = productId();
-    if (!nm || blocked()) return null;
+    const card = cardIdentity(nm);
+    if (!card || blocked()) return null;
     const title = readTitle(nm);
-    const { price, wallet } = readPrices();
+    const { price, wallet } = readPrices(nm, card);
     if (!title || price === null) return null;
     return {
       ozonProductId: `wb:${nm}`,
       title,
       url: `https://www.wildberries.ru/catalog/${nm}/detail.aspx`,
       canonicalUrl: `https://www.wildberries.ru/catalog/${nm}/detail.aspx`,
-      imageUrl: readImage(),
+      imageUrl: readImage(nm),
       price: { value: price, source: "wb-dom", confidence: 0.9 },
       walletPrice: wallet,
-      availability: soldOut(nm) ? "unavailable" : "available",
+      availability: soldOut(nm, card) ? "unavailable" : "available",
     };
   }
 
@@ -119,16 +152,16 @@
   // block; removed = a "nothing found" h1 and no product header.
   function unavailableSignal() {
     const nm = productId();
-    if (!nm || blocked()) return null;
-    const canonical = document.querySelector('link[rel="canonical"]')?.href;
-    if (canonical && productId(canonical) !== nm) return null;
+    const card = cardIdentity(nm);
+    if (!card || blocked()) return null;
     const ozonProductId = `wb:${nm}`;
-    const header = document.querySelector('[class*="productHeader"], .j-product-header');
-    if (readPrices().price === null && (soldOut(nm) || leafMatch(header, SOLD_RE))) {
+    const { header } = card;
+    const label = leafMatch(header, SOLD_RE);
+    if (readPrices(nm, card).price === null && (soldOut(nm, card) || (label && belongsToCard(label, nm, card)))) {
       return { unavailable: true, reason: "out_of_stock", ozonProductId };
     }
     const h1 = Array.from(document.querySelectorAll("h1")).map((x) => x.textContent ?? "").join(" ");
-    if (!header && REMOVED_RE.test(h1)) return { unavailable: true, reason: "removed", ozonProductId };
+    if (!header && !changedCard && REMOVED_RE.test(h1)) return { unavailable: true, reason: "removed", ozonProductId };
     return null;
   }
 
@@ -162,8 +195,8 @@
     // A real card can mount before its price. Keep the action visible, but
     // require a new verified snapshot on click before creating a tracker.
     if (!snap) {
-      const canonical = document.querySelector('link[rel="canonical"]')?.href;
-      if (!id || ua || blocked() || (canonical && productId(canonical) !== nm) ||
+      const card = cardIdentity(nm);
+      if (!card || (changedCard && !card.confirmed) || ua || blocked() ||
           !textOf('[class*="productHeader"], .j-product-header h1, main h1')) {
         renderedKey = "";
         document.getElementById(ROOT_ID)?.remove();
@@ -191,7 +224,7 @@
     btn.onclick = async () => {
       btn.disabled = true;
       try {
-        if (productId() !== nm || document.getElementById(ROOT_ID) !== host) return;
+        if (productId() !== nm || !cardIdentity(nm) || document.getElementById(ROOT_ID) !== host) return;
         if (tracked) await send({ type: "UNTRACK_PRODUCT", id: tracked.id });
         else {
           const fresh = snapshot();
@@ -238,6 +271,7 @@
   };
   new MutationObserver(schedule).observe(document.documentElement, {
     subtree: true, childList: true, characterData: true,
+    attributes: true, attributeFilter: ["data-nm-id", "data-product-id", "href"],
   });
   window.addEventListener("popstate", schedule);
   window.addEventListener("pageshow", schedule);
