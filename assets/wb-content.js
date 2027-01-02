@@ -144,29 +144,34 @@
   let lastSentAt = 0;
   let timer = 0;
 
+  let revision = 0;
   async function update() {
+    const current = ++revision;
+    const nm = productId();
     const snap = snapshot();
-    if (!snap) {
-      renderedKey = "";
-      document.getElementById(ROOT_ID)?.remove();
-      const ua = unavailableSignal();
-      if (ua) {
-        const gone = `${ua.ozonProductId}:gone`;
-        if (gone !== lastSentKey || Date.now() - lastSentAt > 3e5) {
-          lastSentKey = gone;
-          lastSentAt = Date.now();
-          send({ type: "PAGE_UNAVAILABLE", ozonProductId: ua.ozonProductId, reason: ua.reason }).catch(() => {});
-        }
-      }
-      return;
-    }
-    const key0 = `${snap.ozonProductId}:${snap.price.value}`;
-    if (key0 !== lastSentKey || Date.now() - lastSentAt > 3e5) {
+    const ua = snap ? null : unavailableSignal();
+    const id = nm && `wb:${nm}`;
+    const key0 = `${id}:${snap?.price.value ?? (ua ? "gone" : "pending")}`;
+    if ((snap || ua) && (key0 !== lastSentKey || Date.now() - lastSentAt > 3e5)) {
       lastSentKey = key0;
       lastSentAt = Date.now();
-      send({ type: "WB_OBSERVATION", snapshot: snap }).catch(() => {});
+      send(snap ? { type: "WB_OBSERVATION", snapshot: snap }
+        : { type: "PAGE_UNAVAILABLE", ozonProductId: id, reason: ua.reason }).catch(() => {});
     }
-    const tracked = await send({ type: "GET_PRODUCT", ozonProductId: snap.ozonProductId }).catch(() => undefined);
+
+    // A real card can mount before its price. Keep the action visible, but
+    // require a new verified snapshot on click before creating a tracker.
+    if (!snap) {
+      const canonical = document.querySelector('link[rel="canonical"]')?.href;
+      if (!id || ua || blocked() || (canonical && productId(canonical) !== nm) ||
+          !textOf('[class*="productHeader"], .j-product-header h1, main h1')) {
+        renderedKey = "";
+        document.getElementById(ROOT_ID)?.remove();
+        return;
+      }
+    }
+    const tracked = await send({ type: "GET_PRODUCT", ozonProductId: id }).catch(() => undefined);
+    if (current !== revision || productId() !== nm) return;
     const key = `${key0}:${!!tracked}:${lang}`;
     if (key === renderedKey && document.getElementById(ROOT_ID)) return;
     renderedKey = key;
@@ -186,8 +191,17 @@
     btn.onclick = async () => {
       btn.disabled = true;
       try {
+        if (productId() !== nm || document.getElementById(ROOT_ID) !== host) return;
         if (tracked) await send({ type: "UNTRACK_PRODUCT", id: tracked.id });
-        else await send({ type: "WB_TRACK", snapshot: snap });
+        else {
+          const fresh = snapshot();
+          if (!fresh || fresh.ozonProductId !== id) {
+            btn.textContent = lang === "en" ? "Price unavailable · Try again" : "Цена недоступна · Повторить";
+            btn.setAttribute("aria-label", btn.textContent);
+            return;
+          }
+          await send({ type: "WB_TRACK", snapshot: fresh });
+        }
         renderedKey = "";
         await update();
       } catch {
@@ -200,18 +214,34 @@
     document.documentElement.append(host);
   }
 
-  const schedule = () => {
-    clearTimeout(timer);
-    timer = window.setTimeout(() => void update(), 600);
-  };
-
-  // The page is a single-page app: react to URL changes and to price/title nodes appearing.
+  // Keep the first deadline even if a carousel continuously changes the DOM.
   let lastUrl = location.href;
-  new MutationObserver(() => {
-    if (location.href !== lastUrl) lastUrl = location.href;
-    schedule();
-  }).observe(document.documentElement, { subtree: true, childList: true });
+  let updating = false, dirty = false;
+  const schedule = () => {
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      revision++;
+      renderedKey = "";
+      document.getElementById(ROOT_ID)?.remove();
+    }
+    if (updating) { dirty = true; return; }
+    if (timer) return;
+    timer = window.setTimeout(async () => {
+      timer = 0;
+      updating = true;
+      try { await update(); }
+      finally {
+        updating = false;
+        if (dirty) { dirty = false; schedule(); }
+      }
+    }, 350);
+  };
+  new MutationObserver(schedule).observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true,
+  });
   window.addEventListener("popstate", schedule);
+  window.addEventListener("pageshow", schedule);
+  schedule();
 
   chrome.storage.sync.get("language").then((s) => {
     lang = s.language === "en" ? "en" : "ru";
